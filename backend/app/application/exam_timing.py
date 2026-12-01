@@ -1,7 +1,30 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from uuid import UUID
 
-from app.application.attempt_questions import get_attempt_question_configs
+from app.application.attempt_questions import get_attempt_question_configs, get_exam_bank_configs
 from app.domain.entities import Exam, ExamAttempt, Question
+
+# Preguntas disponibles por banco (multi-banco) o lista plana (banco único, compatibilidad).
+BankQuestions = dict[UUID, list[Question]] | list[Question]
+
+
+def _average_time(questions: list[Question]) -> float:
+    return sum(question.time_seconds for question in questions) / len(questions)
+
+
+def estimate_random_exam_seconds(exam: Exam, bank_questions: BankQuestions | None) -> int:
+    """Estima la duración antes de asignar preguntas: promedio de cada banco × su cantidad."""
+    if not bank_questions or not exam.question_count:
+        return 0
+    if isinstance(bank_questions, list):
+        return int(_average_time(bank_questions) * exam.question_count)
+
+    total = 0.0
+    for config in get_exam_bank_configs(exam):
+        questions = bank_questions.get(config.question_bank_id) or []
+        if questions:
+            total += _average_time(questions) * config.question_count
+    return int(total)
 
 
 def _ensure_utc(value: datetime) -> datetime:
@@ -10,18 +33,32 @@ def _ensure_utc(value: datetime) -> datetime:
     return value
 
 
+# Margen para aceptar la última respuesta enviada justo al agotarse el tiempo.
+ANSWER_GRACE_SECONDS = 5
+
+
+def get_exam_duration_seconds(exam: Exam) -> int | None:
+    """Duración fija configurada (minutos), solo sin control de tiempo por pregunta."""
+    if exam.enforce_question_time or not exam.duration_minutes:
+        return None
+    return int(exam.duration_minutes) * 60
+
+
 def get_total_exam_seconds(
     exam: Exam,
     attempt: ExamAttempt | None = None,
-    bank_questions: list[Question] | None = None,
+    bank_questions: BankQuestions | None = None,
 ) -> int:
+    fixed_duration = get_exam_duration_seconds(exam)
+    if fixed_duration is not None:
+        return fixed_duration
+
     configs = get_attempt_question_configs(exam, attempt)
     if configs:
         return sum(config.time_seconds for config in configs)
 
     if exam.random_selection and bank_questions and exam.question_count:
-        average_time = sum(question.time_seconds for question in bank_questions) / len(bank_questions)
-        return int(average_time * exam.question_count)
+        return estimate_random_exam_seconds(exam, bank_questions)
 
     return sum(config.time_seconds for config in exam.question_configs)
 
@@ -29,10 +66,11 @@ def get_total_exam_seconds(
 def get_remaining_seconds(
     exam: Exam,
     attempt: ExamAttempt | None = None,
-    bank_questions: list[Question] | None = None,
+    bank_questions: BankQuestions | None = None,
+    now: datetime | None = None,
 ) -> int:
     total = get_total_exam_seconds(exam, attempt, bank_questions)
-    now = datetime.now(timezone.utc)
+    now = now or datetime.now(timezone.utc)
 
     remaining_until_close = total
     if exam.closes_at:
@@ -71,9 +109,12 @@ def get_current_question_remaining_seconds(
 def is_exam_time_expired(
     exam: Exam,
     attempt: ExamAttempt,
-    bank_questions: list[Question] | None = None,
+    bank_questions: BankQuestions | None = None,
+    grace_seconds: int = 0,
+    now: datetime | None = None,
 ) -> bool:
-    return get_remaining_seconds(exam, attempt, bank_questions) <= 0
+    reference = (now or datetime.now(timezone.utc)) - timedelta(seconds=grace_seconds)
+    return get_remaining_seconds(exam, attempt, bank_questions, now=reference) <= 0
 
 
 def is_exam_closed(exam: Exam, now: datetime | None = None) -> bool:

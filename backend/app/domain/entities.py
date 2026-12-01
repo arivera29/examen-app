@@ -78,6 +78,14 @@ class ExamQuestionConfig:
 
 
 @dataclass
+class ExamBankConfig:
+    """Cuántas preguntas se toman de un banco al armar cada intento."""
+
+    question_bank_id: UUID
+    question_count: int
+
+
+@dataclass
 class Exam:
     title: str
     description: str
@@ -90,6 +98,8 @@ class Exam:
     random_selection: bool
     starts_at: datetime = field(default_factory=datetime.utcnow)
     enforce_question_time: bool = False
+    # Duración total del intento en minutos (solo sin control de tiempo por pregunta).
+    duration_minutes: Optional[int] = None
     require_camera: bool = True
     require_attempt_video: bool = False
     max_attempts: int = 1
@@ -101,6 +111,7 @@ class Exam:
     status: ExamStatus = ExamStatus.DRAFT
     selected_question_ids: list[UUID] = field(default_factory=list)
     question_configs: list[ExamQuestionConfig] = field(default_factory=list)
+    bank_configs: list[ExamBankConfig] = field(default_factory=list)
     created_at: datetime = field(default_factory=datetime.utcnow)
 
 
@@ -113,6 +124,8 @@ class ExamInvitation:
     status: InvitationStatus = InvitationStatus.PENDING
     sent_at: Optional[datetime] = None
     decision_deadline_at: Optional[datetime] = None
+    # Exige cámara a este invitado aunque el examen no la tenga habilitada.
+    require_camera: bool = False
     created_at: datetime = field(default_factory=datetime.utcnow)
 
 
@@ -173,8 +186,6 @@ class Whiteboard:
     owner_id: UUID
     id: UUID = field(default_factory=uuid4)
     background_color: str = "#ffffff"
-    width: int = 1920
-    height: int = 1080
     content: list[dict] = field(default_factory=list)
     thumbnail: Optional[str] = None
     created_at: datetime = field(default_factory=datetime.utcnow)

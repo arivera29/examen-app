@@ -15,6 +15,12 @@ from app.application.attempt_access import (
     has_exhausted_attempts,
     is_finished_attempt,
 )
+from app.application.camera_policy import (
+    attempt_requires_video,
+    attempt_uses_camera,
+    invitation_requires_camera,
+)
+from app.application.attempt_questions import get_exam_bank_configs, load_exam_bank_questions
 from app.application.attempt_decision import (
     compute_decision_seconds_remaining,
     get_last_finished_attempt,
@@ -33,6 +39,7 @@ from app.application.exam_timing import (
 )
 from app.application.use_cases import (
     CreateExamUseCase,
+    FinalizeExpiredAttemptsUseCase,
     CreateQuestionBankUseCase,
     CreateQuestionUseCase,
     CreateTopicUseCase,
@@ -75,6 +82,7 @@ from app.application.use_cases import (
     SubmitExamUseCase,
     UnauthorizedError,
     UpdateExamUseCase,
+    UpdateInvitationCameraUseCase,
     UpdateQuestionBankUseCase,
     UpdateQuestionUseCase,
     UpdateTopicUseCase,
@@ -111,6 +119,7 @@ from app.presentation.schemas import (
     IntegrityEventRequest,
     MouseIntegrityRequest,
     CreateExamRequest,
+    ExamBankConfigSchema,
     CreateQuestionBankRequest,
     CreateTopicRequest,
     CreateQuestionRequest,
@@ -119,6 +128,7 @@ from app.presentation.schemas import (
     InvitationDetailResponse,
     InvitationResponse,
     InviteRequest,
+    UpdateInvitationCameraRequest,
     LoginRequest,
     MfaEnableRequest,
     MfaSetupResponse,
@@ -678,10 +688,19 @@ async def invite_to_exam(
         resolve_invitation_base_url(),
     )
     try:
-        invitations = await use_case.execute(user_id, exam_id, [str(e) for e in request.emails])
+        invitations = await use_case.execute(
+            user_id,
+            exam_id,
+            [str(e) for e in request.emails],
+            require_camera=request.require_camera,
+        )
         return [
             InvitationResponse(
-                id=i.id, invitee_email=i.invitee_email, token=i.token, status=i.status.value
+                id=i.id,
+                invitee_email=i.invitee_email,
+                token=i.token,
+                status=i.status.value,
+                require_camera=i.require_camera,
             )
             for i in invitations
         ]
@@ -766,9 +785,64 @@ async def resend_exam_invitation(
             attempts_completed=count_finished_attempts(invitation_attempts),
             attempts_total=exam.max_attempts if exam else 1,
             invite_link=f"{frontend_url}/exam/take/{invitation.token}",
+            require_camera=invitation.require_camera,
+            camera_required=invitation_requires_camera(exam, invitation) if exam else False,
         )
     except DomainError as e:
         _handle_domain_error(e)
+
+
+@router.patch(
+    "/exams/{exam_id}/invitations/{invitation_id}/camera",
+    response_model=InvitationResponse,
+)
+def update_invitation_camera(
+    exam_id: UUID,
+    invitation_id: UUID,
+    request: UpdateInvitationCameraRequest,
+    user_id: UUID = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    use_case = UpdateInvitationCameraUseCase(
+        SQLAlchemyExamRepository(db),
+        SQLAlchemyInvitationRepository(db),
+        SQLAlchemyAttemptRepository(db),
+    )
+    try:
+        invitation = use_case.execute(user_id, exam_id, invitation_id, request.require_camera)
+        return InvitationResponse(
+            id=invitation.id,
+            invitee_email=invitation.invitee_email,
+            token=invitation.token,
+            status=invitation.status.value,
+            require_camera=invitation.require_camera,
+        )
+    except DomainError as e:
+        _handle_domain_error(e)
+
+
+def _finalize_expired_attempts(db: Session, exam, attempts=None) -> None:
+    """Califica y cierra los intentos con tiempo agotado que el invitado no envió."""
+    if not exam:
+        return
+    attempt_repo = SQLAlchemyAttemptRepository(db)
+    submit_use_case = SubmitExamUseCase(
+        attempt_repo,
+        SQLAlchemyAnswerRepository(db),
+        SQLAlchemyInvitationRepository(db),
+        SQLAlchemyExamRepository(db),
+    )
+    try:
+        FinalizeExpiredAttemptsUseCase(attempt_repo, submit_use_case).execute(exam, attempts)
+    except DomainError:
+        # No debe impedir ver el informe ni el estado del examen.
+        pass
+
+
+def _finalize_expired_attempts_for_owner(db: Session, exam_id: UUID, owner_id: UUID) -> None:
+    exam = SQLAlchemyExamRepository(db).get_by_id(exam_id)
+    if exam and exam.owner_id == owner_id:
+        _finalize_expired_attempts(db, exam)
 
 
 @router.get("/exams/{exam_id}/report")
@@ -777,6 +851,7 @@ def get_exam_report(
     user_id: UUID = Depends(get_current_user_id),
     db: Session = Depends(get_db),
 ):
+    _finalize_expired_attempts_for_owner(db, exam_id, user_id)
     use_case = GetExamReportUseCase(
         SQLAlchemyExamRepository(db),
         SQLAlchemyAttemptRepository(db),
@@ -796,6 +871,7 @@ def export_exam_report(
     user_id: UUID = Depends(get_current_user_id),
     db: Session = Depends(get_db),
 ):
+    _finalize_expired_attempts_for_owner(db, exam_id, user_id)
     report_use_case = GetExamReportUseCase(
         SQLAlchemyExamRepository(db),
         SQLAlchemyAttemptRepository(db),
@@ -823,6 +899,7 @@ def export_exam_attempts_answers(
     user_id: UUID = Depends(get_current_user_id),
     db: Session = Depends(get_db),
 ):
+    _finalize_expired_attempts_for_owner(db, exam_id, user_id)
     report_use_case = GetExamReportUseCase(
         SQLAlchemyExamRepository(db),
         SQLAlchemyAttemptRepository(db),
@@ -935,6 +1012,11 @@ def get_exam_session(token: str, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Invalid token")
 
     exam = SQLAlchemyExamRepository(db).get_by_id(invitation.exam_id)
+    # Si el tiempo del intento se agotó (p. ej. el invitado cerró el navegador), se finaliza aquí.
+    _finalize_expired_attempts(
+        db, exam, attempt_repo.list_by_email(invitation.exam_id, invitation.invitee_email)
+    )
+    invitation = invitation_repo.get_by_token(token) or invitation
     email_attempts = attempt_repo.list_by_email(invitation.exam_id, invitation.invitee_email)
     finished_count = count_finished_attempts(email_attempts)
     in_progress = get_in_progress_attempt(email_attempts)
@@ -943,7 +1025,7 @@ def get_exam_session(token: str, db: Session = Depends(get_db)):
         invitation_attempts = attempt_repo.list_by_invitation(invitation.id)
         attempt = invitation_attempts[-1] if invitation_attempts else None
 
-    bank_questions = SQLAlchemyQuestionRepository(db).list_by_bank(exam.question_bank_id)
+    bank_questions = load_exam_bank_questions(exam, SQLAlchemyQuestionRepository(db))
     total_time = get_total_exam_seconds(exam, attempt, bank_questions)
     remaining = get_remaining_seconds(exam, attempt, bank_questions)
 
@@ -1037,8 +1119,8 @@ def get_exam_session(token: str, db: Session = Depends(get_db)):
     return {
         "exam_title": exam.title,
         "exam_total_score": exam.total_score,
-        "require_attempt_video": exam.require_camera and exam.require_attempt_video,
-        "require_camera": exam.require_camera,
+        "require_attempt_video": attempt_requires_video(exam),
+        "require_camera": invitation_requires_camera(exam, invitation),
         "mode": exam.mode.value,
         "question_count": exam.question_count,
         "max_attempts": exam.max_attempts,
@@ -1347,7 +1429,7 @@ def analyze_mouse_integrity(
 def _build_exam_session_response(db: Session, exam, attempt, *, resumed: bool = False) -> ExamSessionResponse:
     question_repo = SQLAlchemyQuestionRepository(db)
     answer_repo = SQLAlchemyAnswerRepository(db)
-    bank_questions = question_repo.list_by_bank(exam.question_bank_id)
+    bank_questions = load_exam_bank_questions(exam, question_repo)
     question_ids = get_attempt_question_ids_ordered(exam, attempt)
     questions = order_questions_by_attempt(question_repo, question_ids)
     answers = answer_repo.get_by_attempt(attempt.id)
@@ -1369,7 +1451,9 @@ def _build_exam_session_response(db: Session, exam, attempt, *, resumed: bool = 
             score=attempt.score,
             fraud_score=attempt.fraud_score,
         ),
-        exam=_exam_to_response(exam),
+        exam=_exam_to_response(exam).model_copy(
+            update={"require_camera": attempt_uses_camera(exam, attempt)}
+        ),
         questions=[_question_to_response(question, hide_correct=True) for question in questions],
         total_time_seconds=payload["total_time_seconds"],
         remaining_seconds=payload["remaining_seconds"],
@@ -1431,6 +1515,7 @@ def _exam_to_response(exam, attempt_repo: SQLAlchemyAttemptRepository | None = N
         random_selection=exam.random_selection,
         starts_at=exam.starts_at,
         enforce_question_time=exam.enforce_question_time,
+        duration_minutes=exam.duration_minutes if not exam.enforce_question_time else None,
         require_camera=exam.require_camera,
         require_attempt_video=exam.require_camera and exam.require_attempt_video,
         max_attempts=exam.max_attempts,
@@ -1439,6 +1524,10 @@ def _exam_to_response(exam, attempt_repo: SQLAlchemyAttemptRepository | None = N
         attempt_cooldown_enabled=exam.attempt_cooldown_enabled,
         attempt_cooldown_seconds=exam.attempt_cooldown_seconds,
         question_bank_id=exam.question_bank_id,
+        bank_configs=[
+            ExamBankConfigSchema(question_bank_id=c.question_bank_id, question_count=c.question_count)
+            for c in get_exam_bank_configs(exam)
+        ],
         has_attempts=has_attempts,
     )
 

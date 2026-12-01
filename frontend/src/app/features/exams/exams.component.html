@@ -21,29 +21,83 @@
         <textarea matInput formControlName="description" rows="2"></textarea>
       </mat-form-field>
 
-      <div class="row">
-        <mat-form-field appearance="outline">
-          <mat-label>Banco de preguntas</mat-label>
-          <mat-select formControlName="question_bank_id">
-            @for (bank of banks; track bank.id) {
-              <mat-option [value]="bank.id">{{ bank.name }}</mat-option>
-            }
-          </mat-select>
-        </mat-form-field>
+      <div class="bank-configs" formArrayName="bank_configs">
+        <div class="bank-configs-header">
+          <span>Bancos de preguntas</span>
+          <strong>Total: {{ totalQuestionCount }} preguntas</strong>
+        </div>
+        @for (group of bankConfigs.controls; track group; let i = $index) {
+          <div class="bank-config-row" [formGroupName]="i">
+            <mat-form-field appearance="outline" class="bank-field">
+              <mat-label>Banco de preguntas</mat-label>
+              <mat-select formControlName="question_bank_id">
+                @for (bank of availableBanksFor(i); track bank.id) {
+                  <mat-option [value]="bank.id">
+                    {{ bank.name }}
+                    @if (bank.question_count !== undefined) {
+                      ({{ bank.question_count }} preguntas)
+                    }
+                  </mat-option>
+                }
+              </mat-select>
+              @if (group.get('question_bank_id')?.invalid && group.get('question_bank_id')?.touched) {
+                <mat-error>Selecciona un banco</mat-error>
+              }
+            </mat-form-field>
+            <mat-form-field appearance="outline" class="count-field">
+              <mat-label>Preguntas a tomar</mat-label>
+              <input
+                matInput
+                type="number"
+                min="1"
+                [attr.max]="bankAvailableQuestions(group.get('question_bank_id')?.value)"
+                formControlName="question_count"
+              />
+              @if (bankAvailableQuestions(group.get('question_bank_id')?.value); as available) {
+                <mat-hint>Disponibles: {{ available }}</mat-hint>
+              }
+              @if (group.get('question_count')?.invalid && group.get('question_count')?.touched) {
+                <mat-error>Mínimo 1 pregunta</mat-error>
+              }
+            </mat-form-field>
+            <button
+              mat-icon-button
+              type="button"
+              color="warn"
+              matTooltip="Quitar banco"
+              [disabled]="bankConfigs.length <= 1 || isRestrictedEdit"
+              (click)="removeBankConfig(i)"
+            >
+              <mat-icon>remove_circle_outline</mat-icon>
+            </button>
+          </div>
+        }
+        <button
+          mat-stroked-button
+          type="button"
+          [disabled]="!canAddBank || isRestrictedEdit"
+          (click)="addBankConfig()"
+        >
+          <mat-icon>add</mat-icon>
+          Agregar otro banco
+        </button>
+        <p class="hint">
+          @if (!canAddBank && !isRestrictedEdit) {
+            No hay más bancos de preguntas disponibles para agregar.
+          }
+          Agregar otro banco es opcional; el examen se guarda con el botón
+          "{{ isEditing ? 'Guardar cambios' : 'Crear examen' }}". A cada invitado se le seleccionan
+          al azar las preguntas indicadas de cada banco y se le presentan en un orden distinto.
+        </p>
+      </div>
 
+      <div class="row">
         <mat-form-field appearance="outline">
           <mat-label>Modo</mat-label>
           <mat-select formControlName="mode">
             <mat-option value="simulation">Simulacro</mat-option>
             <mat-option value="real">Prueba real</mat-option>
           </mat-select>
-        </mat-form-field>
-      </div>
-
-      <div class="row">
-        <mat-form-field appearance="outline">
-          <mat-label>Cantidad de preguntas</mat-label>
-          <input matInput type="number" formControlName="question_count" />
         </mat-form-field>
         <mat-form-field appearance="outline">
           <mat-label>Calificación total</mat-label>
@@ -104,6 +158,22 @@
         <mat-checkbox formControlName="enforce_question_time">
           Controlar tiempo por pregunta (sin volver atrás ni cambiar respuestas)
         </mat-checkbox>
+        @if (showDurationField) {
+          <div class="duration-config nested-option">
+            <mat-form-field appearance="outline" class="duration-field">
+              <mat-label>Duración del examen (minutos)</mat-label>
+              <input matInput type="number" min="1" max="1440" formControlName="duration_minutes" />
+              @if (form.get('duration_minutes')?.invalid) {
+                <mat-error>Entre 1 y 1440 minutos</mat-error>
+              }
+            </mat-form-field>
+            <p class="cooldown-hint">
+              Al cumplirse este tiempo desde el inicio del intento, el examen se finaliza
+              automáticamente; las preguntas sin responder cuentan con 0 puntos. Si se deja vacío,
+              la duración es la suma de los tiempos de las preguntas.
+            </p>
+          </div>
+        }
         <mat-checkbox formControlName="require_camera">
           Usar cámara durante el examen (capturas, video y análisis facial)
         </mat-checkbox>
@@ -111,6 +181,10 @@
           <mat-checkbox formControlName="require_attempt_video" class="nested-option">
             Grabar video del intento (se envía al finalizar el examen)
           </mat-checkbox>
+        } @else {
+          <p class="hint nested-option">
+            Puedes exigir cámara a invitados específicos desde la pantalla de invitaciones.
+          </p>
         }
       </div>
 
@@ -148,6 +222,8 @@
           <span class="badge">{{ exam.mode === 'simulation' ? 'Simulacro' : 'Prueba real' }}</span>
           @if (exam.enforce_question_time) {
             <span class="badge badge-timed">Tiempo por pregunta</span>
+          } @else if (exam.duration_minutes) {
+            <span class="badge badge-timed">Duración {{ exam.duration_minutes }} min</span>
           }
           @if (exam.require_attempt_video && exam.require_camera !== false) {
             <span class="badge badge-video">Video del intento</span>
@@ -187,6 +263,7 @@
       <p>{{ exam.description || 'Sin descripción' }}</p>
       <p class="exam-meta">
         {{ exam.question_count }} preguntas · {{ exam.total_score }} pts ·
+        bancos: {{ examBankSummary(exam) }} ·
         inicia {{ formatExamDate(exam.starts_at || exam.closes_at) }} ·
         cierra {{ formatExamDate(exam.closes_at) }}
       </p>

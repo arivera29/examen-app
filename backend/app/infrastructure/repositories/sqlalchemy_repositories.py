@@ -10,6 +10,7 @@ from app.domain.entities import (
     Exam,
     ExamAttempt,
     ExamInvitation,
+    ExamBankConfig,
     ExamQuestionConfig,
     ProctoringEvent,
     Question,
@@ -120,6 +121,15 @@ def _exam_to_entity(model: ExamModel) -> Exam:
         for c in (model.question_configs or [])
     ]
     selected_ids = [UUID(i) if isinstance(i, str) else i for i in (model.selected_question_ids or [])]
+    bank_configs = [
+        ExamBankConfig(
+            question_bank_id=UUID(c["question_bank_id"])
+            if isinstance(c["question_bank_id"], str)
+            else c["question_bank_id"],
+            question_count=int(c["question_count"]),
+        )
+        for c in (getattr(model, "bank_configs", None) or [])
+    ]
     return Exam(
         id=model.id,
         title=model.title,
@@ -134,6 +144,7 @@ def _exam_to_entity(model: ExamModel) -> Exam:
         starts_at=model.starts_at,
         random_selection=model.random_selection,
         enforce_question_time=model.enforce_question_time,
+        duration_minutes=getattr(model, "duration_minutes", None),
         require_camera=model.require_camera,
         require_attempt_video=model.require_attempt_video,
         max_attempts=model.max_attempts,
@@ -143,8 +154,16 @@ def _exam_to_entity(model: ExamModel) -> Exam:
         attempt_cooldown_seconds=model.attempt_cooldown_seconds,
         selected_question_ids=selected_ids,
         question_configs=configs,
+        bank_configs=bank_configs,
         created_at=model.created_at,
     )
+
+
+def _bank_configs_to_json(configs: list[ExamBankConfig]) -> list[dict]:
+    return [
+        {"question_bank_id": str(c.question_bank_id), "question_count": c.question_count}
+        for c in configs
+    ]
 
 
 class SQLAlchemyUserRepository(UserRepository):
@@ -462,6 +481,7 @@ class SQLAlchemyExamRepository(ExamRepository):
             starts_at=exam.starts_at,
             random_selection=exam.random_selection,
             enforce_question_time=exam.enforce_question_time,
+            duration_minutes=exam.duration_minutes,
             require_camera=exam.require_camera,
             require_attempt_video=exam.require_attempt_video,
             max_attempts=exam.max_attempts,
@@ -479,6 +499,7 @@ class SQLAlchemyExamRepository(ExamRepository):
                 }
                 for c in exam.question_configs
             ],
+            bank_configs=_bank_configs_to_json(exam.bank_configs),
         )
         self._session.add(model)
         self._session.commit()
@@ -499,11 +520,16 @@ class SQLAlchemyExamRepository(ExamRepository):
         return [_exam_to_entity(m) for m in models]
 
     def count_by_question_bank(self, question_bank_id: UUID) -> int:
-        return (
-            self._session.query(ExamModel)
-            .filter(ExamModel.question_bank_id == question_bank_id)
-            .count()
-        )
+        """Cuenta exámenes que usan el banco como principal o dentro de su configuración multi-banco."""
+        bank_id = str(question_bank_id)
+        rows = self._session.query(ExamModel.question_bank_id, ExamModel.bank_configs).all()
+        count = 0
+        for primary_bank_id, bank_configs in rows:
+            if str(primary_bank_id) == bank_id or any(
+                str(config.get("question_bank_id")) == bank_id for config in (bank_configs or [])
+            ):
+                count += 1
+        return count
 
     def count_exams_using_question(self, question_id: UUID) -> int:
         qid = str(question_id)
@@ -525,6 +551,7 @@ class SQLAlchemyExamRepository(ExamRepository):
         model.starts_at = exam.starts_at
         model.random_selection = exam.random_selection
         model.enforce_question_time = exam.enforce_question_time
+        model.duration_minutes = exam.duration_minutes
         model.require_camera = exam.require_camera
         model.require_attempt_video = exam.require_attempt_video
         model.max_attempts = exam.max_attempts
@@ -542,6 +569,7 @@ class SQLAlchemyExamRepository(ExamRepository):
             }
             for c in exam.question_configs
         ]
+        model.bank_configs = _bank_configs_to_json(exam.bank_configs)
         self._session.commit()
         self._session.refresh(model)
         return _exam_to_entity(model)
@@ -567,6 +595,7 @@ class SQLAlchemyInvitationRepository(InvitationRepository):
             token=invitation.token,
             status=invitation.status,
             sent_at=invitation.sent_at,
+            require_camera=invitation.require_camera,
         )
         self._session.add(model)
         self._session.commit()
@@ -604,6 +633,7 @@ class SQLAlchemyInvitationRepository(InvitationRepository):
         model.status = invitation.status
         model.sent_at = invitation.sent_at
         model.decision_deadline_at = invitation.decision_deadline_at
+        model.require_camera = invitation.require_camera
         self._session.commit()
         self._session.refresh(model)
         return self._to_entity(model)
@@ -626,6 +656,7 @@ class SQLAlchemyInvitationRepository(InvitationRepository):
             status=model.status,
             sent_at=model.sent_at,
             decision_deadline_at=model.decision_deadline_at,
+            require_camera=bool(model.require_camera),
             created_at=model.created_at,
         )
 
@@ -1037,8 +1068,6 @@ def _whiteboard_to_entity(model: WhiteboardModel, include_content: bool = True) 
         owner_id=model.owner_id,
         name=model.name,
         background_color=model.background_color,
-        width=model.width,
-        height=model.height,
         content=list(model.content or []) if include_content else [],
         thumbnail=model.thumbnail,
         created_at=model.created_at,
@@ -1056,8 +1085,6 @@ class SQLAlchemyWhiteboardRepository(WhiteboardRepository):
             owner_id=whiteboard.owner_id,
             name=whiteboard.name,
             background_color=whiteboard.background_color,
-            width=whiteboard.width,
-            height=whiteboard.height,
             content=whiteboard.content,
             thumbnail=whiteboard.thumbnail,
         )
@@ -1094,8 +1121,6 @@ class SQLAlchemyWhiteboardRepository(WhiteboardRepository):
             raise ValueError("Whiteboard not found")
         model.name = whiteboard.name
         model.background_color = whiteboard.background_color
-        model.width = whiteboard.width
-        model.height = whiteboard.height
         model.content = whiteboard.content
         model.thumbnail = whiteboard.thumbnail
         model.updated_at = func.now()

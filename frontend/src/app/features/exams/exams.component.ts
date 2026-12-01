@@ -1,5 +1,5 @@
 import { Component, inject, OnInit } from '@angular/core';
-import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
+import { FormArray, FormBuilder, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { MatCardModule } from '@angular/material/card';
 import { MatFormFieldModule } from '@angular/material/form-field';
@@ -13,7 +13,7 @@ import { MatTooltipModule } from '@angular/material/tooltip';
 import { MatDialog, MatDialogModule } from '@angular/material/dialog';
 import { MatSliderModule } from '@angular/material/slider';
 import { ApiService } from '../../core/services/api.service';
-import { Exam, QuestionBank } from '../../core/models';
+import { Exam, ExamBankConfig, QuestionBank } from '../../core/models';
 import { DeleteExamDialogComponent } from './delete-exam-dialog.component';
 
 @Component({
@@ -51,14 +51,15 @@ export class ExamsComponent implements OnInit {
   form = this.fb.group({
     title: ['', Validators.required],
     description: [''],
-    question_bank_id: ['', Validators.required],
+    bank_configs: this.fb.array<FormGroup>([]),
     mode: ['simulation', Validators.required],
     total_score: [100, [Validators.required, Validators.min(1)]],
-    question_count: [10, [Validators.required, Validators.min(1)]],
     starts_at: [this.defaultStartsAtLocal(), Validators.required],
     closes_at: [this.defaultClosesAtLocal(), Validators.required],
     random_selection: [true],
     enforce_question_time: [false],
+    // Duración total en minutos; solo aplica sin control de tiempo por pregunta.
+    duration_minutes: [null as number | null, [Validators.min(1), Validators.max(1440)]],
     require_camera: [true],
     require_attempt_video: [false],
     max_attempts: [1, [Validators.required, Validators.min(1)]],
@@ -69,6 +70,72 @@ export class ExamsComponent implements OnInit {
     // con cooldown desactivado el backend guarda 0 y min(1) bloqueaba el form en silencio.
     attempt_cooldown_seconds: [60],
   });
+
+  get bankConfigs(): FormArray<FormGroup> {
+    return this.form.get('bank_configs') as FormArray<FormGroup>;
+  }
+
+  private createBankConfigGroup(config?: Partial<ExamBankConfig>): FormGroup {
+    return this.fb.group({
+      question_bank_id: [config?.question_bank_id ?? '', Validators.required],
+      question_count: [config?.question_count ?? 1, [Validators.required, Validators.min(1)]],
+    });
+  }
+
+  private resetBankConfigs(configs: Partial<ExamBankConfig>[]): void {
+    this.bankConfigs.clear();
+    for (const config of configs) {
+      this.bankConfigs.push(this.createBankConfigGroup(config));
+    }
+  }
+
+  addBankConfig(): void {
+    this.bankConfigs.push(this.createBankConfigGroup());
+  }
+
+  removeBankConfig(index: number): void {
+    if (this.bankConfigs.length > 1) {
+      this.bankConfigs.removeAt(index);
+    }
+  }
+
+  /** Bancos que aún pueden elegirse en la fila indicada (sin repetir los de otras filas). */
+  availableBanksFor(index: number): QuestionBank[] {
+    const usedIds = new Set(
+      this.bankConfigs.controls
+        .filter((_, i) => i !== index)
+        .map((group) => String(group.get('question_bank_id')?.value ?? ''))
+        .filter(Boolean),
+    );
+    return this.banks.filter((bank) => !usedIds.has(bank.id));
+  }
+
+  bankAvailableQuestions(bankId: string | null | undefined): number | null {
+    const bank = this.banks.find((b) => b.id === bankId);
+    return bank?.question_count ?? null;
+  }
+
+  bankName(bankId: string): string {
+    return this.banks.find((b) => b.id === bankId)?.name ?? 'Banco';
+  }
+
+  get totalQuestionCount(): number {
+    return this.bankConfigs.controls.reduce(
+      (sum, group) => sum + (Number(group.get('question_count')?.value) || 0),
+      0,
+    );
+  }
+
+  get canAddBank(): boolean {
+    return this.bankConfigs.length < this.banks.length;
+  }
+
+  examBankSummary(exam: Exam): string {
+    const configs = exam.bank_configs?.length
+      ? exam.bank_configs
+      : [{ question_bank_id: exam.question_bank_id, question_count: exam.question_count }];
+    return configs.map((c) => `${this.bankName(c.question_bank_id)} (${c.question_count})`).join(', ');
+  }
 
   defaultStartsAtLocal(): string {
     return this.toDatetimeLocal(new Date().toISOString());
@@ -101,6 +168,18 @@ export class ExamsComponent implements OnInit {
 
   get showAttemptCooldownFields(): boolean {
     return Number(this.form.get('max_attempts')?.value ?? 1) > 1;
+  }
+
+  get showDurationField(): boolean {
+    return !this.form.get('enforce_question_time')?.value;
+  }
+
+  private resolveDurationMinutes(enforceQuestionTime: unknown, value: unknown): number | null {
+    if (Boolean(enforceQuestionTime) || value === null || value === undefined || value === '') {
+      return null;
+    }
+    const minutes = Number(value);
+    return Number.isFinite(minutes) && minutes > 0 ? Math.round(minutes) : null;
   }
 
   get showCameraDependentFields(): boolean {
@@ -147,14 +226,13 @@ export class ExamsComponent implements OnInit {
     this.form.reset({
       title: '',
       description: '',
-      question_bank_id: '',
       mode: 'simulation',
       total_score: 100,
-      question_count: 10,
       starts_at: this.defaultStartsAtLocal(),
       closes_at: this.defaultClosesAtLocal(),
       random_selection: true,
       enforce_question_time: false,
+      duration_minutes: null,
       require_camera: true,
       require_attempt_video: false,
       max_attempts: 1,
@@ -163,23 +241,36 @@ export class ExamsComponent implements OnInit {
       attempt_cooldown_enabled: false,
       attempt_cooldown_seconds: 60,
     });
+    // Se arma después de form.reset(): reset() deja en null los controles del FormArray.
+    // Con un único banco disponible se preselecciona para no obligar a elegirlo.
+    const onlyBank = this.banks.length === 1 ? this.banks[0] : null;
+    this.resetBankConfigs([
+      {
+        question_bank_id: onlyBank?.id ?? '',
+        question_count: Math.max(1, Math.min(10, onlyBank?.question_count ?? 10)),
+      },
+    ]);
     this.form.enable();
     this.showForm = true;
   }
 
   openEditForm(exam: Exam): void {
     this.editingExamId = exam.id;
+    this.resetBankConfigs(
+      exam.bank_configs?.length
+        ? exam.bank_configs
+        : [{ question_bank_id: exam.question_bank_id, question_count: exam.question_count }],
+    );
     this.form.patchValue({
       title: exam.title,
       description: exam.description,
-      question_bank_id: exam.question_bank_id,
       mode: exam.mode,
       total_score: exam.total_score,
-      question_count: exam.question_count,
       starts_at: this.toDatetimeLocal(exam.starts_at || exam.closes_at),
       closes_at: this.toDatetimeLocal(exam.closes_at),
       random_selection: exam.random_selection,
       enforce_question_time: exam.enforce_question_time,
+      duration_minutes: exam.enforce_question_time ? null : (exam.duration_minutes ?? null),
       require_camera: exam.require_camera ?? true,
       require_attempt_video: exam.require_attempt_video,
       max_attempts: exam.max_attempts,
@@ -192,14 +283,14 @@ export class ExamsComponent implements OnInit {
           : 60,
     });
     if (exam.has_attempts) {
-      this.form.get('question_bank_id')?.disable();
+      this.bankConfigs.disable();
       this.form.get('mode')?.disable();
       this.form.get('total_score')?.disable();
-      this.form.get('question_count')?.disable();
       this.form.get('starts_at')?.disable();
       this.form.get('closes_at')?.disable();
       this.form.get('random_selection')?.disable();
       this.form.get('enforce_question_time')?.disable();
+      this.form.get('duration_minutes')?.disable();
       this.form.get('require_camera')?.disable();
       this.form.get('require_attempt_video')?.disable();
       this.form.get('max_attempts')?.disable();
@@ -222,9 +313,10 @@ export class ExamsComponent implements OnInit {
   saveExam(): void {
     if (this.form.invalid) {
       this.form.markAllAsTouched();
-      this.snackBar.open('Revisa los campos del formulario; hay datos inválidos', 'Cerrar', {
-        duration: 4000,
-      });
+      const message = this.bankConfigs.invalid
+        ? 'Selecciona el banco y la cantidad de preguntas (mínimo 1) en cada fila de bancos'
+        : 'Revisa los campos del formulario; hay datos inválidos';
+      this.snackBar.open(message, 'Cerrar', { duration: 4000 });
       return;
     }
 
@@ -235,6 +327,26 @@ export class ExamsComponent implements OnInit {
       this.form.get('title')?.markAsTouched();
       this.snackBar.open('El título es obligatorio', 'Cerrar', { duration: 4000 });
       return;
+    }
+
+    const bankConfigs: ExamBankConfig[] = this.bankConfigs.controls.map((group) => ({
+      question_bank_id: String(group.get('question_bank_id')?.value ?? ''),
+      question_count: Number(group.get('question_count')?.value),
+    }));
+    if (!bankConfigs.length) {
+      this.snackBar.open('Agrega al menos un banco de preguntas', 'Cerrar', { duration: 4000 });
+      return;
+    }
+    for (const config of bankConfigs) {
+      const available = this.bankAvailableQuestions(config.question_bank_id);
+      if (available !== null && config.question_count > available) {
+        this.snackBar.open(
+          `El banco "${this.bankName(config.question_bank_id)}" solo tiene ${available} preguntas`,
+          'Cerrar',
+          { duration: 4000 },
+        );
+        return;
+      }
     }
 
     const startsAt = new Date(String(raw.starts_at));
@@ -265,14 +377,16 @@ export class ExamsComponent implements OnInit {
     const data = {
       title,
       description: String(raw.description ?? '').trim(),
-      question_bank_id: String(raw.question_bank_id ?? ''),
+      question_bank_id: bankConfigs[0].question_bank_id,
+      bank_configs: bankConfigs,
       mode: String(raw.mode ?? 'simulation'),
       total_score: Number(raw.total_score),
-      question_count: Number(raw.question_count),
+      question_count: bankConfigs.reduce((sum, c) => sum + c.question_count, 0),
       starts_at: startsAt.toISOString(),
       closes_at: closesAt.toISOString(),
       random_selection: Boolean(raw.random_selection),
       enforce_question_time: Boolean(raw.enforce_question_time),
+      duration_minutes: this.resolveDurationMinutes(raw.enforce_question_time, raw.duration_minutes),
       require_camera: Boolean(raw.require_camera),
       require_attempt_video: Boolean(raw.require_camera) && Boolean(raw.require_attempt_video),
       max_attempts: Number(raw.max_attempts),

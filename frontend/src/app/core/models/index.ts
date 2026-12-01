@@ -76,6 +76,7 @@ export interface Exam {
   starts_at: string;
   random_selection: boolean;
   enforce_question_time: boolean;
+  duration_minutes?: number | null;
   require_camera: boolean;
   require_attempt_video: boolean;
   max_attempts: number;
@@ -84,7 +85,13 @@ export interface Exam {
   attempt_cooldown_enabled: boolean;
   attempt_cooldown_seconds: number;
   question_bank_id: string;
+  bank_configs?: ExamBankConfig[];
   has_attempts?: boolean;
+}
+
+export interface ExamBankConfig {
+  question_bank_id: string;
+  question_count: number;
 }
 
 export interface ExamSession {
@@ -125,6 +132,10 @@ export interface Invitation {
   attempts_completed?: number;
   attempts_total?: number;
   invite_link: string;
+  /** Cámara exigida a este invitado aunque el examen no la tenga habilitada. */
+  require_camera?: boolean;
+  /** Cámara efectiva para el invitado (examen o invitación). */
+  camera_required?: boolean;
 }
 
 export interface ExamReport {
@@ -213,8 +224,6 @@ export interface WhiteboardSummary {
   id: string;
   name: string;
   background_color: string;
-  width: number;
-  height: number;
   thumbnail?: string | null;
   created_at: string;
   updated_at: string;
@@ -228,15 +237,11 @@ export interface Whiteboard extends WhiteboardSummary {
 export interface CreateWhiteboardPayload {
   name: string;
   background_color?: string;
-  width?: number;
-  height?: number;
 }
 
 export interface UpdateWhiteboardPayload {
   name?: string;
   background_color?: string;
-  width?: number;
-  height?: number;
   content?: Record<string, unknown>[];
   thumbnail?: string | null;
 }

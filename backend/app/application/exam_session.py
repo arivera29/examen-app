@@ -80,7 +80,7 @@ def build_exam_session_payload(
     exam: Exam,
     attempt: ExamAttempt,
     questions: list[Question],
-    bank_questions: list[Question],
+    bank_questions: "dict | list[Question]",
     answers: list[Answer],
     *,
     resumed: bool = False,

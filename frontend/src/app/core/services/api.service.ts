@@ -165,8 +165,26 @@ export class ApiService {
     return this.http.delete<void>(`${this.baseUrl}/exams/${examId}`);
   }
 
-  inviteToExam(examId: string, emails: string[]): Observable<Invitation[]> {
-    return this.http.post<Invitation[]>(`${this.baseUrl}/exams/${examId}/invite`, { emails });
+  getExam(examId: string): Observable<Exam> {
+    return this.http.get<Exam>(`${this.baseUrl}/exams/${examId}`);
+  }
+
+  inviteToExam(examId: string, emails: string[], requireCamera = false): Observable<Invitation[]> {
+    return this.http.post<Invitation[]>(`${this.baseUrl}/exams/${examId}/invite`, {
+      emails,
+      require_camera: requireCamera,
+    });
+  }
+
+  updateInvitationCamera(
+    examId: string,
+    invitationId: string,
+    requireCamera: boolean
+  ): Observable<Invitation> {
+    return this.http.patch<Invitation>(
+      `${this.baseUrl}/exams/${examId}/invitations/${invitationId}/camera`,
+      { require_camera: requireCamera }
+    );
   }
 
   getExamInvitations(examId: string): Observable<Invitation[]> {

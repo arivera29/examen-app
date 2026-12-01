@@ -1069,13 +1069,23 @@ export class ExamTakeComponent implements OnInit, OnDestroy {
   }
 
   private startTimer(): void {
-    this.timerInterval = setInterval(() => {
-      this.remainingSeconds--;
+    this.stopTimer();
+    // Se calcula contra una hora límite: las pestañas en segundo plano ralentizan setInterval.
+    const deadline = Date.now() + Math.max(0, this.remainingSeconds) * 1000;
+    const tick = () => {
+      this.remainingSeconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
       if (this.remainingSeconds <= 0) {
+        this.stopTimer();
         this.submitExam();
-        this.snackBar.open('Tiempo agotado. Examen enviado automáticamente.', 'OK', { duration: 5000 });
+        this.snackBar.open(
+          'Tiempo agotado. El examen se finalizó automáticamente; las preguntas sin responder cuentan con 0 puntos.',
+          'OK',
+          { duration: 6000 },
+        );
       }
-    }, 1000);
+    };
+    this.timerInterval = setInterval(tick, 1000);
+    tick();
   }
 
   private stopTimer(): void {

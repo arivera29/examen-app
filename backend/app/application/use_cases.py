@@ -11,6 +11,11 @@ from app.application.attempt_access import (
     is_finished_attempt,
     resolve_attempt_start,
 )
+from app.application.camera_policy import (
+    attempt_requires_video,
+    attempt_uses_camera,
+    invitation_requires_camera,
+)
 from app.application.attempt_fraud import compute_attempt_fraud_score, resolve_final_attempt
 from app.application.proctoring_sensitivity import scale_fraud_confidence, should_flag_fraud
 from app.application.attempt_questions import (
@@ -30,6 +35,7 @@ from app.application.exam_timing import (
     is_exam_closed,
     is_exam_not_yet_open,
     is_exam_time_expired,
+    ANSWER_GRACE_SECONDS,
 )
 from app.application.question_backup import build_backup_payload, parse_backup_payload, parse_question_item
 from app.domain.entities import (
@@ -37,6 +43,7 @@ from app.domain.entities import (
     AttemptSnapshot,
     Exam,
     ExamAttempt,
+    ExamBankConfig,
     ExamInvitation,
     ExamQuestionConfig,
     ProctoringEvent,
@@ -620,12 +627,71 @@ def _resolve_attempt_cooldown_settings(exam_data: dict) -> tuple[bool, int]:
     return True, seconds
 
 
+def _resolve_duration_minutes(exam_data: dict) -> int | None:
+    """La duración total solo aplica cuando no se controla el tiempo por pregunta."""
+    if exam_data.get("enforce_question_time", False):
+        return None
+    value = exam_data.get("duration_minutes")
+    if value in (None, ""):
+        return None
+    minutes = int(value)
+    if minutes < 1:
+        raise ValidationError("La duración del examen debe ser de al menos 1 minuto")
+    return minutes
+
+
 def _resolve_camera_settings(exam_data: dict) -> tuple[bool, bool]:
     require_camera = bool(exam_data.get("require_camera", True))
     require_attempt_video = bool(exam_data.get("require_attempt_video", False))
     if not require_camera:
         require_attempt_video = False
     return require_camera, require_attempt_video
+
+
+def _resolve_exam_bank_configs(
+    owner_id: UUID,
+    exam_data: dict,
+    bank_repo: QuestionBankRepository,
+    question_repo: QuestionRepository,
+) -> list[ExamBankConfig]:
+    """Valida los bancos del examen y la cantidad de preguntas a tomar de cada uno.
+
+    Acepta `bank_configs` (varios bancos) o, por compatibilidad, `question_bank_id`
+    + `question_count` (banco único).
+    """
+    raw_configs = list(exam_data.get("bank_configs") or [])
+    if not raw_configs and exam_data.get("question_bank_id"):
+        raw_configs = [
+            {
+                "question_bank_id": exam_data["question_bank_id"],
+                "question_count": exam_data.get("question_count", 0),
+            }
+        ]
+    if not raw_configs:
+        raise ValidationError("Debe seleccionar al menos un banco de preguntas")
+
+    configs: list[ExamBankConfig] = []
+    seen: set[UUID] = set()
+    for raw in raw_configs:
+        bank_id = raw["question_bank_id"]
+        bank_id = bank_id if isinstance(bank_id, UUID) else UUID(str(bank_id))
+        count = int(raw.get("question_count") or 0)
+        if bank_id in seen:
+            raise ValidationError("Un banco de preguntas no puede repetirse en el examen")
+        seen.add(bank_id)
+
+        bank = bank_repo.get_by_id(bank_id)
+        if not bank or bank.owner_id != owner_id:
+            raise NotFoundError("Question bank not found")
+        if count < 1:
+            raise ValidationError(f"Indique la cantidad de preguntas del banco '{bank.name}'")
+        available = len(question_repo.list_by_bank(bank_id))
+        if available < count:
+            raise ValidationError(
+                f"El banco '{bank.name}' solo tiene {available} preguntas (se pidieron {count})"
+            )
+        configs.append(ExamBankConfig(question_bank_id=bank_id, question_count=count))
+    return configs
 
 
 class CreateExamUseCase:
@@ -640,13 +706,13 @@ class CreateExamUseCase:
         self._question_repo = question_repo
 
     def execute(self, owner_id: UUID, exam_data: dict) -> Exam:
-        bank = self._bank_repo.get_by_id(exam_data["question_bank_id"])
-        if not bank or bank.owner_id != owner_id:
-            raise NotFoundError("Question bank not found")
-
-        bank_questions = self._question_repo.list_by_bank(bank.id)
-        if len(bank_questions) < exam_data["question_count"]:
-            raise ValidationError("Not enough questions in bank")
+        bank_configs = _resolve_exam_bank_configs(
+            owner_id, exam_data, self._bank_repo, self._question_repo
+        )
+        exam_data = {
+            **exam_data,
+            "question_count": sum(config.question_count for config in bank_configs),
+        }
 
         if exam_data.get("random_selection", True):
             selected = []
@@ -678,7 +744,7 @@ class CreateExamUseCase:
             title=exam_data["title"],
             description=exam_data.get("description", ""),
             owner_id=owner_id,
-            question_bank_id=bank.id,
+            question_bank_id=bank_configs[0].question_bank_id,
             mode=exam_data["mode"],
             total_score=exam_data["total_score"],
             question_count=exam_data["question_count"],
@@ -686,6 +752,7 @@ class CreateExamUseCase:
             closes_at=closes_at,
             random_selection=exam_data.get("random_selection", True),
             enforce_question_time=exam_data.get("enforce_question_time", False),
+            duration_minutes=_resolve_duration_minutes(exam_data),
             require_camera=require_camera,
             require_attempt_video=require_attempt_video,
             max_attempts=exam_data.get("max_attempts", 1),
@@ -695,6 +762,7 @@ class CreateExamUseCase:
             attempt_cooldown_seconds=cooldown_seconds,
             selected_question_ids=[q.id for q in selected],
             question_configs=configs,
+            bank_configs=bank_configs,
         )
         return self._exam_repo.create(exam)
 
@@ -725,13 +793,13 @@ class UpdateExamUseCase:
             exam.description = exam_data.get("description", "")
             return self._exam_repo.update(exam)
 
-        bank = self._bank_repo.get_by_id(exam_data["question_bank_id"])
-        if not bank or bank.owner_id != owner_id:
-            raise NotFoundError("Question bank not found")
-
-        bank_questions = self._question_repo.list_by_bank(bank.id)
-        if len(bank_questions) < exam_data["question_count"]:
-            raise ValidationError("Not enough questions in bank")
+        bank_configs = _resolve_exam_bank_configs(
+            owner_id, exam_data, self._bank_repo, self._question_repo
+        )
+        exam_data = {
+            **exam_data,
+            "question_count": sum(config.question_count for config in bank_configs),
+        }
 
         if exam_data.get("random_selection", True):
             selected_ids: list = []
@@ -766,7 +834,8 @@ class UpdateExamUseCase:
 
         exam.title = exam_data["title"]
         exam.description = exam_data.get("description", "")
-        exam.question_bank_id = bank.id
+        exam.question_bank_id = bank_configs[0].question_bank_id
+        exam.bank_configs = bank_configs
         exam.mode = exam_data["mode"]
         exam.total_score = exam_data["total_score"]
         exam.question_count = exam_data["question_count"]
@@ -774,6 +843,7 @@ class UpdateExamUseCase:
         exam.closes_at = closes_at
         exam.random_selection = exam_data.get("random_selection", True)
         exam.enforce_question_time = exam_data.get("enforce_question_time", False)
+        exam.duration_minutes = _resolve_duration_minutes(exam_data)
         exam.require_camera = require_camera
         exam.require_attempt_video = require_attempt_video
         exam.max_attempts = exam_data.get("max_attempts", 1)
@@ -832,10 +902,19 @@ class InviteToExamUseCase:
         self._email_service = email_service
         self._frontend_url = frontend_url
 
-    async def execute(self, owner_id: UUID, exam_id: UUID, emails: list[str]) -> list[ExamInvitation]:
+    async def execute(
+        self,
+        owner_id: UUID,
+        exam_id: UUID,
+        emails: list[str],
+        require_camera: bool = False,
+    ) -> list[ExamInvitation]:
         exam = self._exam_repo.get_by_id(exam_id)
         if not exam or exam.owner_id != owner_id:
             raise NotFoundError("Exam not found")
+
+        # Si el examen ya exige cámara, el ajuste por invitado es redundante.
+        invitee_requires_camera = bool(require_camera) and not exam.require_camera
 
         invitations = []
         for email in emails:
@@ -845,7 +924,11 @@ class InviteToExamUseCase:
             if self._attempt_repo.has_in_progress_attempt_for_email(exam_id, normalized_email):
                 raise ValidationError(f"El correo {email} ya tiene este examen en progreso")
 
-            invitation = ExamInvitation(exam_id=exam_id, invitee_email=normalized_email)
+            invitation = ExamInvitation(
+                exam_id=exam_id,
+                invitee_email=normalized_email,
+                require_camera=invitee_requires_camera,
+            )
             invitation = self._invitation_repo.create(invitation)
             invite_link = f"{self._frontend_url}/exam/take/{invitation.token}"
             logger.info(
@@ -915,6 +998,8 @@ class ListExamInvitationsUseCase:
                 ),
                 "attempts_total": exam.max_attempts,
                 "invite_link": f"{self._frontend_url}/exam/take/{invitation.token}",
+                "require_camera": invitation.require_camera,
+                "camera_required": invitation_requires_camera(exam, invitation),
             }
             for invitation in sorted(invitations, key=lambda i: i.created_at, reverse=True)
         ]
@@ -930,6 +1015,47 @@ class ListExamInvitationsUseCase:
         if attempts:
             return attempts[-1].status.value
         return "not_started"
+
+
+class UpdateInvitationCameraUseCase:
+    """Activa o desactiva la cámara obligatoria para un invitado concreto."""
+
+    def __init__(
+        self,
+        exam_repo: ExamRepository,
+        invitation_repo: InvitationRepository,
+        attempt_repo: AttemptRepository,
+    ):
+        self._exam_repo = exam_repo
+        self._invitation_repo = invitation_repo
+        self._attempt_repo = attempt_repo
+
+    def execute(
+        self, owner_id: UUID, exam_id: UUID, invitation_id: UUID, require_camera: bool
+    ) -> ExamInvitation:
+        exam = self._exam_repo.get_by_id(exam_id)
+        if not exam or exam.owner_id != owner_id:
+            raise NotFoundError("Exam not found")
+
+        invitation = self._invitation_repo.get_by_id(invitation_id)
+        if not invitation or invitation.exam_id != exam_id:
+            raise NotFoundError("Invitation not found")
+
+        if exam.require_camera:
+            raise ValidationError(
+                "El examen ya exige cámara a todos los invitados"
+            )
+
+        if invitation.require_camera == bool(require_camera):
+            return invitation
+
+        if self._attempt_repo.get_in_progress_by_invitation(invitation_id):
+            raise ValidationError(
+                "No se puede cambiar el uso de cámara mientras el invitado presenta el examen"
+            )
+
+        invitation.require_camera = bool(require_camera)
+        return self._invitation_repo.update(invitation)
 
 
 class DeleteExamInvitationUseCase:
@@ -1085,7 +1211,8 @@ class StartExamAttemptUseCase:
         if is_exam_closed(exam):
             raise ValidationError("El examen ya cerró")
 
-        if exam.require_camera and not camera_verified:
+        camera_required = invitation_requires_camera(exam, invitation)
+        if camera_required and not camera_verified:
             raise ValidationError("Camera verification required")
 
         email_attempts = self._attempt_repo.list_by_email(
@@ -1109,12 +1236,12 @@ class StartExamAttemptUseCase:
                     f"Debe esperar {cooldown_remaining} segundos antes de iniciar el siguiente intento"
                 )
 
-        camera_ok = bool(camera_verified) if exam.require_camera else False
+        camera_ok = bool(camera_verified) if camera_required else False
 
         if action == "resume" and existing:
             existing.status = AttemptStatus.IN_PROGRESS
             existing.started_at = existing.started_at or datetime.now(timezone.utc)
-            if exam.require_camera:
+            if camera_required:
                 existing.camera_verified = True
             if not existing.invitee_full_name:
                 existing.invitee_full_name = normalized_name
@@ -1206,7 +1333,7 @@ class SubmitAnswerUseCase:
     def _check_time_limit(self, attempt: ExamAttempt, exam: Exam):
         if not attempt.started_at:
             return
-        if is_exam_time_expired(exam, attempt):
+        if is_exam_time_expired(exam, attempt, grace_seconds=ANSWER_GRACE_SECONDS):
             attempt.status = AttemptStatus.TIMED_OUT
             self._attempt_repo.update(attempt)
             raise ValidationError("Exam time expired")
@@ -1304,8 +1431,7 @@ class SubmitExamUseCase:
         exam = self._exam_repo.get_by_id(attempt.exam_id)
         if (
             exam
-            and exam.require_camera
-            and exam.require_attempt_video
+            and attempt_requires_video(exam)
             and not attempt.attempt_video_url
             and not skip_video_required
         ):
@@ -1340,6 +1466,33 @@ class SubmitExamUseCase:
             self._invitation_repo.update(invitation)
 
         return attempt
+
+
+class FinalizeExpiredAttemptsUseCase:
+    """Finaliza en servidor los intentos cuyo tiempo se agotó.
+
+    Cubre el caso en que el invitado cerró el navegador: el intento se califica con
+    las respuestas guardadas y las preguntas sin responder cuentan como 0 puntos.
+    """
+
+    def __init__(self, attempt_repo: AttemptRepository, submit_use_case: "SubmitExamUseCase"):
+        self._attempt_repo = attempt_repo
+        self._submit_use_case = submit_use_case
+
+    def execute(self, exam: Exam, attempts: list[ExamAttempt] | None = None) -> list[ExamAttempt]:
+        candidates = attempts if attempts is not None else self._attempt_repo.list_by_exam(exam.id)
+        finalized: list[ExamAttempt] = []
+        for attempt in candidates:
+            if attempt.status not in (AttemptStatus.IN_PROGRESS, AttemptStatus.TIMED_OUT):
+                continue
+            if not attempt.started_at:
+                continue
+            if attempt.status == AttemptStatus.IN_PROGRESS and not is_exam_time_expired(
+                exam, attempt, grace_seconds=ANSWER_GRACE_SECONDS
+            ):
+                continue
+            finalized.append(self._submit_use_case.execute(attempt.id, skip_video_required=True))
+        return finalized
 
 
 class TerminateExamForTabSwitchUseCase:
@@ -1520,7 +1673,7 @@ class ProctoringAnalysisUseCase:
             raise ValidationError("Attempt not in progress")
 
         exam = self._exam_repo.get_by_id(attempt.exam_id)
-        if not exam or not exam.require_camera:
+        if not exam or not attempt_uses_camera(exam, attempt):
             return None
 
         result = self._proctoring_service.analyze_frame(frame_data, mouse_events)
@@ -1682,7 +1835,7 @@ class SaveAttemptVideoUseCase:
             raise ValidationError("Attempt not in progress")
 
         exam = self._exam_repo.get_by_id(attempt.exam_id)
-        if not exam or not exam.require_camera or not exam.require_attempt_video:
+        if not exam or not attempt_requires_video(exam):
             raise ValidationError("Este examen no requiere video del intento")
 
         if attempt.attempt_video_url:
@@ -1709,7 +1862,7 @@ class SaveAttemptSnapshotUseCase:
             raise ValidationError("Attempt not in progress")
 
         exam = self._exam_repo.get_by_id(attempt.exam_id)
-        if not exam or not exam.require_camera:
+        if not exam or not attempt_uses_camera(exam, attempt):
             raise ValidationError("Este examen no requiere cámara ni capturas")
 
         if snapshot_type == SnapshotType.START:
@@ -1980,8 +2133,8 @@ class GetAttemptAnswersReportUseCase:
             "total_score": exam.total_score,
             "answers": answer_details,
             "video_url": attempt.attempt_video_url,
-            "require_attempt_video": exam.require_camera and exam.require_attempt_video,
-            "require_camera": exam.require_camera,
+            "require_attempt_video": attempt_requires_video(exam),
+            "require_camera": attempt_uses_camera(exam, attempt),
             "fraud_score": fraud_score,
             "snapshots": [
                 {

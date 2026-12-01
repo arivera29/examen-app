@@ -199,40 +199,49 @@ export function drawElement(ctx: Ctx, el: WhiteboardElement): void {
 }
 
 /**
- * Dibuja los elementos sobre una capa transparente. Los trazos de borrador
- * usan `destination-out`, por lo que solo borran tinta y nunca el fondo.
+ * Dibuja sobre una capa transparente la región `region` del lienzo infinito
+ * (en coordenadas del mundo) a la escala indicada. Los trazos de borrador usan
+ * `destination-out`, por lo que solo borran tinta y nunca el fondo.
  */
 export function renderLayer(
   layer: HTMLCanvasElement,
   elements: WhiteboardElement[],
-  width: number,
-  height: number,
+  region: Bounds,
   scale: number,
   hiddenId: string | null = null,
 ): void {
-  const pxW = Math.max(1, Math.round(width * scale));
-  const pxH = Math.max(1, Math.round(height * scale));
+  const pxW = Math.max(1, Math.round(region.w * scale));
+  const pxH = Math.max(1, Math.round(region.h * scale));
   if (layer.width !== pxW) layer.width = pxW;
   if (layer.height !== pxH) layer.height = pxH;
   const ctx = layer.getContext('2d')!;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, pxW, pxH);
-  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  ctx.setTransform(scale, 0, 0, scale, -region.x * scale, -region.y * scale);
+  const minX = region.x;
+  const minY = region.y;
+  const maxX = region.x + region.w;
+  const maxY = region.y + region.h;
   for (const el of elements) {
-    if (el.id !== hiddenId) drawElement(ctx, el);
+    if (el.id === hiddenId) continue;
+    // Se omiten los elementos fuera de la región visible (los borradores siempre se aplican).
+    if (el.type !== 'eraser') {
+      const b = getBounds(el);
+      if (b.x > maxX || b.y > maxY || b.x + b.w < minX || b.y + b.h < minY) continue;
+    }
+    drawElement(ctx, el);
   }
 }
 
-/** Renderiza la pizarra completa (fondo + elementos) en un canvas nuevo. */
+/** Renderiza una región del lienzo (fondo + elementos) en un canvas nuevo. */
 export function renderBoardToCanvas(
   elements: WhiteboardElement[],
-  width: number,
-  height: number,
+  region: Bounds,
   background: string | null,
   scale = 1,
 ): HTMLCanvasElement {
   const layer = document.createElement('canvas');
-  renderLayer(layer, elements, width, height, scale);
+  renderLayer(layer, elements, region, scale);
   const out = document.createElement('canvas');
   out.width = layer.width;
   out.height = layer.height;
@@ -243,6 +252,29 @@ export function renderBoardToCanvas(
   }
   ctx.drawImage(layer, 0, 0);
   return out;
+}
+
+/** Rectángulo que envuelve todo el contenido visible, o null si la pizarra está vacía. */
+export function getContentBounds(elements: WhiteboardElement[], padding = 0): Bounds | null {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const el of elements) {
+    if (el.type === 'eraser') continue;
+    const b = getBounds(el);
+    minX = Math.min(minX, b.x);
+    minY = Math.min(minY, b.y);
+    maxX = Math.max(maxX, b.x + b.w);
+    maxY = Math.max(maxY, b.y + b.h);
+  }
+  if (!Number.isFinite(minX)) return null;
+  return {
+    x: Math.floor(minX - padding),
+    y: Math.floor(minY - padding),
+    w: Math.ceil(maxX - minX + padding * 2),
+    h: Math.ceil(maxY - minY + padding * 2),
+  };
 }
 
 export function getBounds(el: WhiteboardElement): Bounds {
@@ -360,18 +392,21 @@ export function constrainPoint(
   return { x: x1 + size * Math.sign(dx || 1), y: y1 + size * Math.sign(dy || 1) };
 }
 
-export function drawGrid(ctx: Ctx, width: number, height: number, background: string, step = 40): void {
+/** Dibuja una cuadrícula alineada al origen del mundo sobre la región visible. */
+export function drawGrid(ctx: Ctx, region: Bounds, background: string, lineWidth: number, step = 40): void {
   ctx.save();
   ctx.strokeStyle = isDarkColor(background) ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.07)';
-  ctx.lineWidth = 1;
+  ctx.lineWidth = lineWidth;
   ctx.beginPath();
-  for (let x = step; x < width; x += step) {
-    ctx.moveTo(x + 0.5, 0);
-    ctx.lineTo(x + 0.5, height);
+  const startX = Math.floor(region.x / step) * step;
+  const startY = Math.floor(region.y / step) * step;
+  for (let x = startX; x <= region.x + region.w; x += step) {
+    ctx.moveTo(x, region.y);
+    ctx.lineTo(x, region.y + region.h);
   }
-  for (let y = step; y < height; y += step) {
-    ctx.moveTo(0, y + 0.5);
-    ctx.lineTo(width, y + 0.5);
+  for (let y = startY; y <= region.y + region.h; y += step) {
+    ctx.moveTo(region.x, y);
+    ctx.lineTo(region.x + region.w, y);
   }
   ctx.stroke();
   ctx.restore();

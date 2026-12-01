@@ -125,6 +125,7 @@ class ExamModel(Base):
     starts_at = Column(DateTime(timezone=True), nullable=False)
     random_selection = Column(Boolean, default=True)
     enforce_question_time = Column(Boolean, default=False)
+    duration_minutes = Column(Integer, nullable=True)
     require_camera = Column(Boolean, default=True, nullable=False)
     require_attempt_video = Column(Boolean, default=False)
     max_attempts = Column(Integer, default=1, nullable=False)
@@ -134,6 +135,7 @@ class ExamModel(Base):
     attempt_cooldown_seconds = Column(Integer, default=0, nullable=False)
     selected_question_ids = Column(JSON, default=list)
     question_configs = Column(JSON, default=list)
+    bank_configs = Column(JSON, default=list)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     owner = relationship("UserModel", back_populates="exams")
@@ -152,6 +154,7 @@ class ExamInvitationModel(Base):
     status = Column(Enum(InvitationStatus), default=InvitationStatus.PENDING)
     sent_at = Column(DateTime(timezone=True), nullable=True)
     decision_deadline_at = Column(DateTime(timezone=True), nullable=True)
+    require_camera = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     exam = relationship("ExamModel", back_populates="invitations")
@@ -235,8 +238,6 @@ class WhiteboardModel(Base):
     )
     name = Column(String(255), nullable=False)
     background_color = Column(String(20), nullable=False, default="#ffffff")
-    width = Column(Integer, nullable=False, default=1920)
-    height = Column(Integer, nullable=False, default=1080)
     content = Column(JSON, nullable=False, default=list)
     thumbnail = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
@@ -267,6 +268,10 @@ def _apply_schema_updates():
     if "exams" in table_names:
         exam_columns = {column["name"] for column in inspector.get_columns("exams")}
         with engine.begin() as connection:
+            if "duration_minutes" not in exam_columns:
+                connection.execute(text("ALTER TABLE exams ADD COLUMN duration_minutes INTEGER"))
+            if "bank_configs" not in exam_columns:
+                connection.execute(text("ALTER TABLE exams ADD COLUMN bank_configs JSON DEFAULT '[]'"))
             if "max_attempts" not in exam_columns:
                 connection.execute(
                     text("ALTER TABLE exams ADD COLUMN max_attempts INTEGER NOT NULL DEFAULT 1")
@@ -395,6 +400,21 @@ def _apply_schema_updates():
                         "ADD COLUMN decision_deadline_at TIMESTAMP WITH TIME ZONE"
                     )
                 )
+            if "require_camera" not in invitation_columns:
+                connection.execute(
+                    text(
+                        "ALTER TABLE exam_invitations "
+                        "ADD COLUMN require_camera BOOLEAN NOT NULL DEFAULT FALSE"
+                    )
+                )
+
+    if "whiteboards" in table_names:
+        # Las pizarras son lienzos infinitos: ya no se guardan dimensiones.
+        whiteboard_columns = {column["name"] for column in inspector.get_columns("whiteboards")}
+        with engine.begin() as connection:
+            for column in ("width", "height"):
+                if column in whiteboard_columns:
+                    connection.execute(text(f"ALTER TABLE whiteboards DROP COLUMN {column}"))
 
     _ensure_proctoring_event_type_values()
 

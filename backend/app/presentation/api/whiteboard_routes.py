@@ -33,8 +33,6 @@ def _to_summary(whiteboard: Whiteboard) -> WhiteboardSummaryResponse:
         id=whiteboard.id,
         name=whiteboard.name,
         background_color=whiteboard.background_color,
-        width=whiteboard.width,
-        height=whiteboard.height,
         thumbnail=whiteboard.thumbnail,
         created_at=whiteboard.created_at,
         updated_at=whiteboard.updated_at,
@@ -69,8 +67,6 @@ def create_whiteboard(
             user_id,
             request.name,
             background_color=request.background_color,
-            width=request.width,
-            height=request.height,
         )
         return _to_response(whiteboard)
     except DomainError as e:
@@ -105,8 +101,6 @@ def update_whiteboard(
             whiteboard_id,
             name=request.name,
             background_color=request.background_color,
-            width=request.width,
-            height=request.height,
             content=request.content,
             thumbnail=request.thumbnail,
             clear_thumbnail=clear_thumbnail,

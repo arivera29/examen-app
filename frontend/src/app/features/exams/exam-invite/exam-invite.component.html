@@ -13,6 +13,18 @@
         placeholder="user1@email.com, user2@email.com"
       ></textarea>
     </mat-form-field>
+    @if (exam && !examRequiresCamera) {
+      <div class="camera-option">
+        <mat-checkbox formControlName="require_camera">
+          Exigir cámara a estos invitados
+        </mat-checkbox>
+        <p class="hint">
+          El examen está configurado sin cámara. Si marcas esta opción, los correos indicados
+          deberán presentar el examen con la cámara encendida (verificación, capturas y
+          monitoreo).
+        </p>
+      </div>
+    }
     <button mat-flat-button color="primary" type="submit" [disabled]="form.invalid">
       Enviar invitaciones
     </button>
@@ -56,6 +68,25 @@
         <th mat-header-cell *matHeaderCellDef>Intentos</th>
         <td mat-cell *matCellDef="let row">
           {{ row.attempts_completed ?? 0 }} / {{ row.attempts_total ?? 1 }}
+        </td>
+      </ng-container>
+
+      <ng-container matColumnDef="camera">
+        <th mat-header-cell *matHeaderCellDef>Cámara</th>
+        <td mat-cell *matCellDef="let row">
+          @if (examRequiresCamera) {
+            <span class="badge badge-camera" matTooltip="El examen exige cámara a todos los invitados">
+              <mat-icon inline>videocam</mat-icon> Examen
+            </span>
+          } @else {
+            <mat-slide-toggle
+              [checked]="!!row.require_camera"
+              [disabled]="!canToggleCamera(row)"
+              (change)="toggleInvitationCamera(row, $event.checked)"
+              [matTooltip]="cameraTooltip(row)"
+              [attr.aria-label]="'Cámara obligatoria para ' + row.invitee_email"
+            ></mat-slide-toggle>
+          }
         </td>
       </ng-container>
 

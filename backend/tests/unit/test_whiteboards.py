@@ -47,7 +47,6 @@ class TestCreateWhiteboard:
         assert result.name == "Mi pizarra"
         assert result.owner_id == owner_id
         assert result.background_color == "#ffffff"
-        assert (result.width, result.height) == (1920, 1080)
         assert result.content == []
         repo.create.assert_called_once()
 
@@ -64,10 +63,10 @@ class TestCreateWhiteboard:
         with pytest.raises(ValidationError):
             CreateWhiteboardUseCase(repo).execute(owner_id, "   ")
 
-    @pytest.mark.parametrize("width", [100, 10000])
-    def test_rejects_out_of_range_dimensions(self, repo, owner_id, width):
-        with pytest.raises(ValidationError):
-            CreateWhiteboardUseCase(repo).execute(owner_id, "Pizarra", width=width)
+    def test_ignores_canvas_dimensions(self, repo, owner_id):
+        # El lienzo es infinito: la entidad no expone ancho ni alto.
+        result = CreateWhiteboardUseCase(repo).execute(owner_id, "Pizarra")
+        assert not hasattr(result, "width") and not hasattr(result, "height")
 
 
 class TestGetAndListWhiteboards:

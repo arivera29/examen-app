@@ -136,14 +136,6 @@ export const FONT_FAMILIES = [
   { label: 'Manuscrita', value: '"Comic Sans MS", "Segoe Print", cursive' },
 ];
 
-export const CANVAS_SIZE_PRESETS = [
-  { label: 'Panorámico 16:9 (1920 × 1080)', width: 1920, height: 1080 },
-  { label: 'Estándar 4:3 (1600 × 1200)', width: 1600, height: 1200 },
-  { label: 'A4 horizontal (1754 × 1240)', width: 1754, height: 1240 },
-  { label: 'A4 vertical (1240 × 1754)', width: 1240, height: 1754 },
-  { label: 'Cuadrado (1500 × 1500)', width: 1500, height: 1500 },
-];
-
 export function isFreehand(el: WhiteboardElement): el is FreehandElement {
   return el.type === 'pen' || el.type === 'highlighter' || el.type === 'eraser';
 }

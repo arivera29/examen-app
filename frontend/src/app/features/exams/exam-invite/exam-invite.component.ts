@@ -9,8 +9,10 @@ import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { MatTableModule } from '@angular/material/table';
 import { MatIconModule } from '@angular/material/icon';
 import { MatTooltipModule } from '@angular/material/tooltip';
+import { MatCheckboxModule } from '@angular/material/checkbox';
+import { MatSlideToggleModule } from '@angular/material/slide-toggle';
 import { ApiService } from '../../../core/services/api.service';
-import { Invitation } from '../../../core/models';
+import { Exam, Invitation } from '../../../core/models';
 
 @Component({
   selector: 'app-exam-invite',
@@ -26,6 +28,8 @@ import { Invitation } from '../../../core/models';
     MatTableModule,
     MatIconModule,
     MatTooltipModule,
+    MatCheckboxModule,
+    MatSlideToggleModule,
   ],
   templateUrl: './exam-invite.component.html',
   styleUrl: './exam-invite.component.scss',
@@ -37,17 +41,42 @@ export class ExamInviteComponent implements OnInit {
   private readonly snackBar = inject(MatSnackBar);
 
   examId = '';
+  exam: Exam | null = null;
   invitations: Invitation[] = [];
   loading = false;
-  displayedColumns = ['email', 'status', 'attempt', 'attempts_count', 'sent_at', 'link', 'actions'];
+  updatingCameraIds = new Set<string>();
+  displayedColumns = [
+    'email',
+    'status',
+    'attempt',
+    'attempts_count',
+    'camera',
+    'sent_at',
+    'link',
+    'actions',
+  ];
 
   form = this.fb.group({
     emails: ['', Validators.required],
+    require_camera: [false],
   });
+
+  /** El examen ya exige cámara a todos: el ajuste por invitado no aplica. */
+  get examRequiresCamera(): boolean {
+    return this.exam?.require_camera !== false;
+  }
 
   ngOnInit(): void {
     this.examId = this.route.snapshot.paramMap.get('id')!;
+    this.loadExam();
     this.loadInvitations();
+  }
+
+  loadExam(): void {
+    this.api.getExam(this.examId).subscribe({
+      next: (exam) => (this.exam = exam),
+      error: () => (this.exam = null),
+    });
   }
 
   loadInvitations(): void {
@@ -72,9 +101,11 @@ export class ExamInviteComponent implements OnInit {
       .map((e) => e.trim())
       .filter(Boolean);
 
-    this.api.inviteToExam(this.examId, emails).subscribe({
+    const requireCamera = !this.examRequiresCamera && Boolean(this.form.value.require_camera);
+
+    this.api.inviteToExam(this.examId, emails, requireCamera).subscribe({
       next: () => {
-        this.form.reset();
+        this.form.reset({ emails: '', require_camera: false });
         this.snackBar.open('Invitaciones enviadas', 'OK', { duration: 3000 });
         this.loadInvitations();
       },
@@ -103,6 +134,50 @@ export class ExamInviteComponent implements OnInit {
       },
       error: (err) => this.snackBar.open(err.error?.detail || 'Error al eliminar', 'Cerrar', { duration: 4000 }),
     });
+  }
+
+  toggleInvitationCamera(invitation: Invitation, requireCamera: boolean): void {
+    if (!this.canToggleCamera(invitation)) return;
+    this.updatingCameraIds.add(invitation.id);
+    this.api.updateInvitationCamera(this.examId, invitation.id, requireCamera).subscribe({
+      next: (updated) => {
+        this.updatingCameraIds.delete(invitation.id);
+        invitation.require_camera = updated.require_camera;
+        invitation.camera_required = Boolean(updated.require_camera);
+        this.snackBar.open(
+          updated.require_camera
+            ? `${invitation.invitee_email} presentará el examen con cámara`
+            : `${invitation.invitee_email} presentará el examen sin cámara`,
+          'OK',
+          { duration: 3000 }
+        );
+      },
+      error: (err) => {
+        this.updatingCameraIds.delete(invitation.id);
+        this.snackBar.open(err.error?.detail || 'Error al actualizar la cámara', 'Cerrar', {
+          duration: 4000,
+        });
+        this.loadInvitations();
+      },
+    });
+  }
+
+  canToggleCamera(invitation: Invitation): boolean {
+    return (
+      !this.examRequiresCamera &&
+      invitation.attempt_status !== 'in_progress' &&
+      !this.updatingCameraIds.has(invitation.id)
+    );
+  }
+
+  cameraTooltip(invitation: Invitation): string {
+    if (this.examRequiresCamera) return 'El examen exige cámara a todos los invitados';
+    if (invitation.attempt_status === 'in_progress') {
+      return 'No se puede cambiar mientras el invitado presenta el examen';
+    }
+    return invitation.require_camera
+      ? 'Desactivar cámara obligatoria para este invitado'
+      : 'Exigir cámara a este invitado';
   }
 
   copyLink(link: string): void {

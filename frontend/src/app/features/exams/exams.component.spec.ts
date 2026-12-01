@@ -1,0 +1,111 @@
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideNoopAnimations } from '@angular/platform-browser/animations';
+import { provideRouter } from '@angular/router';
+import { of } from 'rxjs';
+import { ApiService } from '../../core/services/api.service';
+import { Exam, QuestionBank } from '../../core/models';
+import { ExamsComponent } from './exams.component';
+
+describe('ExamsComponent (multi-banco)', () => {
+  let fixture: ComponentFixture<ExamsComponent>;
+  let component: ExamsComponent;
+  let api: jasmine.SpyObj<ApiService>;
+
+  const banks: QuestionBank[] = [
+    { id: 'b1', name: 'Banco 1', description: '', owner_id: 'o', created_at: '', question_count: 10 },
+    { id: 'b2', name: 'Banco 2', description: '', owner_id: 'o', created_at: '', question_count: 5 },
+  ];
+
+  beforeEach(async () => {
+    api = jasmine.createSpyObj<ApiService>('ApiService', [
+      'getExams',
+      'getQuestionBanks',
+      'createExam',
+      'updateExam',
+    ]);
+    api.getExams.and.returnValue(of([]));
+    api.getQuestionBanks.and.returnValue(of(banks));
+    api.createExam.and.returnValue(of({} as Exam));
+
+    await TestBed.configureTestingModule({
+      imports: [ExamsComponent],
+      providers: [provideNoopAnimations(), provideRouter([]), { provide: ApiService, useValue: api }],
+    }).compileComponents();
+
+    fixture = TestBed.createComponent(ExamsComponent);
+    component = fixture.componentInstance;
+    fixture.detectChanges();
+  });
+
+  function fillCreateForm(): void {
+    component.openCreateForm();
+    fixture.detectChanges();
+    component.form.patchValue({ title: 'Examen' });
+    component.bankConfigs.at(0).patchValue({ question_bank_id: 'b1', question_count: 3 });
+    fixture.detectChanges();
+  }
+
+  it('el formulario de creación es válido tras elegir banco y cantidad', () => {
+    fillCreateForm();
+    expect(component.form.valid).withContext(JSON.stringify(component.form.getRawValue())).toBeTrue();
+  });
+
+  it('permite agregar un segundo banco', () => {
+    fillCreateForm();
+    expect(component.canAddBank).toBeTrue();
+    const button: HTMLButtonElement | undefined = Array.from(
+      fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
+    ).find((b) => b.textContent?.includes('Agregar otro banco'));
+    expect(button?.disabled).toBeFalse();
+  });
+
+  it('guarda el examen enviando bank_configs', () => {
+    fillCreateForm();
+    component.addBankConfig();
+    component.bankConfigs.at(1).patchValue({ question_bank_id: 'b2', question_count: 2 });
+    component.saveExam();
+    expect(api.createExam).toHaveBeenCalled();
+    const payload = api.createExam.calls.mostRecent().args[0] as Record<string, unknown>;
+    expect(payload['bank_configs']).toEqual([
+      { question_bank_id: 'b1', question_count: 3 },
+      { question_bank_id: 'b2', question_count: 2 },
+    ]);
+    expect(payload['question_count']).toBe(5);
+  });
+
+  it('con un único banco: lo preselecciona y permite guardar sin agregar otro', () => {
+    component.banks = [banks[0]];
+    component.openCreateForm();
+    fixture.detectChanges();
+
+    expect(component.canAddBank).toBeFalse();
+    expect(component.bankConfigs.at(0).value).toEqual({ question_bank_id: 'b1', question_count: 10 });
+
+    component.form.patchValue({ title: 'Examen' });
+    component.bankConfigs.at(0).patchValue({ question_count: 4 });
+    component.saveExam();
+
+    expect(api.createExam).toHaveBeenCalled();
+    const payload = api.createExam.calls.mostRecent().args[0] as Record<string, unknown>;
+    expect(payload['bank_configs']).toEqual([{ question_bank_id: 'b1', question_count: 4 }]);
+  });
+
+  it('envía la duración en minutos cuando no se controla el tiempo por pregunta', () => {
+    fillCreateForm();
+    expect(component.showDurationField).toBeTrue();
+    component.form.patchValue({ duration_minutes: 45 });
+    component.saveExam();
+    const payload = api.createExam.calls.mostRecent().args[0] as Record<string, unknown>;
+    expect(payload['duration_minutes']).toBe(45);
+  });
+
+  it('oculta y descarta la duración al controlar el tiempo por pregunta', () => {
+    fillCreateForm();
+    component.form.patchValue({ duration_minutes: 45, enforce_question_time: true });
+    fixture.detectChanges();
+    expect(component.showDurationField).toBeFalse();
+    component.saveExam();
+    const payload = api.createExam.calls.mostRecent().args[0] as Record<string, unknown>;
+    expect(payload['duration_minutes']).toBeNull();
+  });
+});

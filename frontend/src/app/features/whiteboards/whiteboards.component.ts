@@ -9,12 +9,10 @@ import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatIconModule } from '@angular/material/icon';
 import { MatInputModule } from '@angular/material/input';
 import { MatMenuModule } from '@angular/material/menu';
-import { MatSelectModule } from '@angular/material/select';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { ApiService } from '../../core/services/api.service';
 import { WhiteboardSummary } from '../../core/models';
-import { BACKGROUND_PRESETS, CANVAS_SIZE_PRESETS } from './whiteboard.models';
 import { DeleteWhiteboardDialogComponent } from './delete-whiteboard-dialog.component';
 
 @Component({
@@ -30,7 +28,6 @@ import { DeleteWhiteboardDialogComponent } from './delete-whiteboard-dialog.comp
     MatIconModule,
     MatInputModule,
     MatMenuModule,
-    MatSelectModule,
     MatSnackBarModule,
     MatTooltipModule,
   ],
@@ -44,20 +41,10 @@ export class WhiteboardsComponent implements OnInit {
   private readonly dialog = inject(MatDialog);
   private readonly snackBar = inject(MatSnackBar);
 
-  readonly backgroundPresets = BACKGROUND_PRESETS;
-  readonly sizePresets = CANVAS_SIZE_PRESETS;
-
   whiteboards: WhiteboardSummary[] = [];
   loading = true;
-  showForm = false;
   creating = false;
   renamingId: string | null = null;
-
-  form = this.fb.nonNullable.group({
-    name: ['', [Validators.required, Validators.maxLength(255)]],
-    background_color: ['#ffffff'],
-    size: [0],
-  });
 
   renameForm = this.fb.nonNullable.group({
     name: ['', [Validators.required, Validators.maxLength(255)]],
@@ -81,33 +68,30 @@ export class WhiteboardsComponent implements OnInit {
     });
   }
 
-  openCreateForm(): void {
-    this.form.reset({ name: '', background_color: '#ffffff', size: 0 });
-    this.showForm = true;
-  }
-
-  cancelForm(): void {
-    this.showForm = false;
-  }
-
+  /** Crea una pizarra con un nombre genérico y la abre de inmediato; se puede renombrar después. */
   create(): void {
-    if (this.form.invalid || this.creating) return;
-    const { name, background_color, size } = this.form.getRawValue();
-    const preset = this.sizePresets[size] ?? this.sizePresets[0];
+    if (this.creating) return;
     this.creating = true;
-    this.api
-      .createWhiteboard({ name: name.trim(), background_color, width: preset.width, height: preset.height })
-      .subscribe({
-        next: (whiteboard) => {
-          this.creating = false;
-          this.showForm = false;
-          this.router.navigate(['/dashboard/whiteboards', whiteboard.id]);
-        },
-        error: (err) => {
-          this.creating = false;
-          this.showError(err, 'No se pudo crear la pizarra');
-        },
-      });
+    this.api.createWhiteboard({ name: this.nextGenericName(), background_color: '#ffffff' }).subscribe({
+      next: (whiteboard) => {
+        this.creating = false;
+        this.router.navigate(['/dashboard/whiteboards', whiteboard.id]);
+      },
+      error: (err) => {
+        this.creating = false;
+        this.showError(err, 'No se pudo crear la pizarra');
+      },
+    });
+  }
+
+  /** "Pizarra sin título", o "Pizarra sin título N" si ya existe ese nombre. */
+  private nextGenericName(): string {
+    const base = 'Pizarra sin título';
+    const names = new Set(this.whiteboards.map((w) => w.name.trim().toLowerCase()));
+    if (!names.has(base.toLowerCase())) return base;
+    let n = 2;
+    while (names.has(`${base} ${n}`.toLowerCase())) n++;
+    return `${base} ${n}`;
   }
 
   open(whiteboard: WhiteboardSummary): void {

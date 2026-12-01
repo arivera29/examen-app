@@ -2,6 +2,7 @@ import { FreehandElement, ShapeElement, TextElement } from './whiteboard.models'
 import {
   constrainPoint,
   getBounds,
+  getContentBounds,
   hitTest,
   isDarkColor,
   renderBoardToCanvas,
@@ -111,6 +112,23 @@ describe('whiteboard-renderer', () => {
     expect(Math.round(snapped.y)).toBe(0);
   });
 
+  it('computes content bounds on an unbounded canvas, ignoring eraser strokes', () => {
+    expect(getContentBounds([])).toBeNull();
+    const far = shape({ x1: -5000, y1: -300, x2: -4900, y2: -250, width: 0 });
+    const bounds = getContentBounds([far, shape({ width: 0 }), { ...pen, id: 'e', type: 'eraser', points: [9000, 9000] }], 10);
+    expect(bounds).toEqual({ x: -5010, y: -310, w: 5130, h: 380 });
+  });
+
+  it('renders regions at negative coordinates', () => {
+    const square = shape({ x1: -60, y1: -60, x2: -40, y2: -40, fill: '#ff0000', stroke: '#ff0000', width: 0 });
+    const canvas = renderBoardToCanvas([square], { x: -100, y: -100, w: 100, h: 100 }, '#ffffff');
+    const ctx = canvas.getContext('2d')!;
+    const inside = ctx.getImageData(50, 50, 1, 1).data;
+    const outside = ctx.getImageData(10, 10, 1, 1).data;
+    expect([inside[0], inside[1]]).toEqual([255, 0]);
+    expect([outside[0], outside[1]]).toEqual([255, 255]);
+  });
+
   it('detects dark backgrounds', () => {
     expect(isDarkColor('#121212')).toBeTrue();
     expect(isDarkColor('#ffffff')).toBeFalse();
@@ -133,8 +151,7 @@ describe('whiteboard-renderer', () => {
         { ...pen, points: [10, 10, 90, 10], width: 10, color: '#ff0000' },
         { ...pen, id: 'e', type: 'eraser', points: [50, 0, 50, 20], width: 20 },
       ],
-      100,
-      40,
+      { x: 0, y: 0, w: 100, h: 40 },
       '#0000ff',
     );
     const ctx = canvas.getContext('2d')!;
@@ -147,7 +164,7 @@ describe('whiteboard-renderer', () => {
 
 describe('whiteboard-export', () => {
   it('builds a structurally valid single page PDF', async () => {
-    const canvas = renderBoardToCanvas([pen], 200, 100, '#ffffff');
+    const canvas = renderBoardToCanvas([pen], { x: 0, y: 0, w: 200, h: 100 }, '#ffffff');
     const blob = buildPdfFromCanvas(canvas, {
       title: 'Pizarra de prueba ñ',
       background: '#ffffff',
@@ -173,7 +190,7 @@ describe('whiteboard-export', () => {
   });
 
   it('uses the board size as page size in fit mode', async () => {
-    const canvas = renderBoardToCanvas([], 400, 800, '#ffffff');
+    const canvas = renderBoardToCanvas([], { x: 0, y: 0, w: 400, h: 800 }, '#ffffff');
     const blob = buildPdfFromCanvas(canvas, {
       title: 'x',
       background: '#ffffff',

@@ -29,6 +29,16 @@
   &:has(app-whiteboard-editor) {
     max-width: none;
   }
+
+  // Modo enfoque: sin menú ni barra superior, el contenido ocupa toda la ventana.
+  &.focus {
+    padding: 0;
+    max-width: none;
+  }
+}
+
+.menu-toggle {
+  margin-right: 0.5rem;
 }
 
 .user-name {

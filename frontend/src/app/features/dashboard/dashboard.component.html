@@ -1,5 +1,5 @@
 <mat-sidenav-container class="layout">
-  <mat-sidenav mode="side" opened class="sidenav">
+  <mat-sidenav mode="side" [opened]="layout.sidenavOpen() && !layout.focusMode()" class="sidenav">
     <div class="brand">
       <mat-icon>school</mat-icon>
       <span>Examen App</span>
@@ -33,17 +33,29 @@
   </mat-sidenav>
 
   <mat-sidenav-content>
-    <mat-toolbar color="primary">
-      <span>Mi Workspace</span>
-      <span class="spacer"></span>
-      @if (auth.currentUser$ | async; as user) {
-        <span class="user-name">{{ user.full_name }}</span>
-      }
-      <button mat-icon-button (click)="logout()" aria-label="Cerrar sesión">
-        <mat-icon>logout</mat-icon>
-      </button>
-    </mat-toolbar>
-    <main class="content">
+    @if (!layout.focusMode()) {
+      <mat-toolbar color="primary">
+        <button
+          mat-icon-button
+          class="menu-toggle"
+          (click)="layout.toggleSidenav()"
+          [attr.aria-label]="layout.sidenavOpen() ? 'Ocultar menú' : 'Mostrar menú'"
+          [attr.aria-expanded]="layout.sidenavOpen()"
+          [title]="layout.sidenavOpen() ? 'Ocultar menú' : 'Mostrar menú'"
+        >
+          <mat-icon>{{ layout.sidenavOpen() ? 'menu_open' : 'menu' }}</mat-icon>
+        </button>
+        <span>Mi Workspace</span>
+        <span class="spacer"></span>
+        @if (auth.currentUser$ | async; as user) {
+          <span class="user-name">{{ user.full_name }}</span>
+        }
+        <button mat-icon-button (click)="logout()" aria-label="Cerrar sesión">
+          <mat-icon>logout</mat-icon>
+        </button>
+      </mat-toolbar>
+    }
+    <main class="content" [class.focus]="layout.focusMode()">
       <router-outlet />
     </main>
   </mat-sidenav-content>

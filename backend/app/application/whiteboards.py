@@ -10,10 +10,6 @@ from app.domain.entities import Whiteboard
 from app.domain.repositories import WhiteboardRepository
 
 DEFAULT_BACKGROUND_COLOR = "#ffffff"
-DEFAULT_WIDTH = 1920
-DEFAULT_HEIGHT = 1080
-MIN_DIMENSION = 320
-MAX_DIMENSION = 4096
 MAX_NAME_LENGTH = 255
 MAX_ELEMENTS = 20000
 MAX_THUMBNAIL_LENGTH = 1_500_000
@@ -40,14 +36,6 @@ def normalize_color(color: Optional[str]) -> str:
     if not _HEX_COLOR_RE.match(value):
         raise ValidationError("Background color must be a hex color like #ffffff")
     return value.lower()
-
-
-def validate_dimension(value: Optional[int], default: int, label: str) -> int:
-    if value is None:
-        return default
-    if value < MIN_DIMENSION or value > MAX_DIMENSION:
-        raise ValidationError(f"Whiteboard {label} must be between {MIN_DIMENSION} and {MAX_DIMENSION}")
-    return value
 
 
 def validate_content(content: Any) -> list[dict]:
@@ -105,15 +93,11 @@ class CreateWhiteboardUseCase:
         owner_id: UUID,
         name: str,
         background_color: Optional[str] = None,
-        width: Optional[int] = None,
-        height: Optional[int] = None,
     ) -> Whiteboard:
         whiteboard = Whiteboard(
             name=normalize_name(name),
             owner_id=owner_id,
             background_color=normalize_color(background_color),
-            width=validate_dimension(width, DEFAULT_WIDTH, "width"),
-            height=validate_dimension(height, DEFAULT_HEIGHT, "height"),
             content=[],
         )
         return self._repo.create(whiteboard)
@@ -132,8 +116,6 @@ class UpdateWhiteboardUseCase:
         *,
         name: Optional[str] = None,
         background_color: Optional[str] = None,
-        width: Optional[int] = None,
-        height: Optional[int] = None,
         content: Optional[list[dict]] = None,
         thumbnail: Optional[str] = None,
         clear_thumbnail: bool = False,
@@ -143,10 +125,6 @@ class UpdateWhiteboardUseCase:
             whiteboard.name = normalize_name(name)
         if background_color is not None:
             whiteboard.background_color = normalize_color(background_color)
-        if width is not None:
-            whiteboard.width = validate_dimension(width, whiteboard.width, "width")
-        if height is not None:
-            whiteboard.height = validate_dimension(height, whiteboard.height, "height")
         if content is not None:
             whiteboard.content = validate_content(content)
         if clear_thumbnail:
@@ -167,8 +145,6 @@ class DuplicateWhiteboardUseCase:
             name=normalize_name(copy_name[:MAX_NAME_LENGTH]),
             owner_id=owner_id,
             background_color=source.background_color,
-            width=source.width,
-            height=source.height,
             content=deepcopy(source.content),
             thumbnail=source.thumbnail,
         )

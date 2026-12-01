@@ -2,7 +2,7 @@ import random
 from collections import defaultdict
 from uuid import UUID
 
-from app.domain.entities import Answer, Exam, ExamAttempt, ExamQuestionConfig, Question
+from app.domain.entities import Answer, Exam, ExamAttempt, ExamBankConfig, ExamQuestionConfig, Question
 from app.domain.repositories import QuestionRepository
 
 
@@ -104,6 +104,39 @@ def select_questions_balanced_by_topic(
     return selected
 
 
+def get_exam_bank_configs(exam: Exam) -> list[ExamBankConfig]:
+    """Bancos configurados del examen; los exámenes antiguos usan su banco único."""
+    if exam.bank_configs:
+        return list(exam.bank_configs)
+    return [ExamBankConfig(question_bank_id=exam.question_bank_id, question_count=exam.question_count)]
+
+
+def select_questions_from_banks(
+    bank_configs: list[ExamBankConfig],
+    questions_by_bank: dict[UUID, list[Question]],
+) -> list[Question]:
+    """Toma al azar la cantidad configurada de cada banco y mezcla el resultado.
+
+    Dentro de cada banco la selección se balancea por temática. Las preguntas
+    repetidas entre bancos no se duplican.
+    """
+    selected: list[Question] = []
+    seen: set[UUID] = set()
+    for config in bank_configs:
+        available = [
+            question
+            for question in questions_by_bank.get(config.question_bank_id, [])
+            if question.id not in seen
+        ]
+        if len(available) < config.question_count:
+            raise ValueError("Not enough questions in bank")
+        picked = select_questions_balanced_by_topic(available, config.question_count)
+        seen.update(question.id for question in picked)
+        selected.extend(picked)
+    random.shuffle(selected)
+    return selected
+
+
 def assign_attempt_questions(
     exam: Exam,
     attempt: ExamAttempt,
@@ -113,14 +146,20 @@ def assign_attempt_questions(
         return attempt
 
     if exam.random_selection:
-        bank_questions = question_repo.list_by_bank(exam.question_bank_id)
-        if len(bank_questions) < exam.question_count:
-            raise ValueError("Not enough questions in bank")
-        selected = select_questions_balanced_by_topic(bank_questions, exam.question_count)
+        selected = select_questions_from_banks(
+            get_exam_bank_configs(exam),
+            load_exam_bank_questions(exam, question_repo),
+        )
     else:
         selected = question_repo.list_by_ids(exam.selected_question_ids)
         if len(selected) != exam.question_count:
             raise ValueError("Exam question configuration is invalid")
+        # Preguntas fijas: el orden igualmente cambia en cada intento.
+        selected = list(selected)
+        random.shuffle(selected)
+
+    if len(selected) != exam.question_count:
+        raise ValueError("Exam question configuration is invalid")
 
     points_values = distribute_question_points(exam.total_score, exam.question_count)
     attempt.selected_question_ids = [question.id for question in selected]
@@ -191,4 +230,11 @@ def summarize_attempt_answers(
         "incorrect_count": incorrect,
         "answered_count": answered,
         "question_count": len(seen),
+    }
+
+
+def load_exam_bank_questions(exam: Exam, question_repo: QuestionRepository) -> dict[UUID, list[Question]]:
+    return {
+        config.question_bank_id: question_repo.list_by_bank(config.question_bank_id)
+        for config in get_exam_bank_configs(exam)
     }

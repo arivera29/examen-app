@@ -82,17 +82,26 @@ class RestoreQuestionBackupResponse(BaseModel):
     errors: list[str] = []
 
 
+class ExamBankConfigSchema(BaseModel):
+    question_bank_id: UUID
+    question_count: int = Field(gt=0)
+
+
 class CreateExamRequest(BaseModel):
     title: str = Field(min_length=1)
     description: str = ""
-    question_bank_id: UUID
+    # Compatibilidad: banco único. Si se envía bank_configs, se usa esa configuración.
+    question_bank_id: Optional[UUID] = None
+    bank_configs: list[ExamBankConfigSchema] = []
     mode: ExamMode
     total_score: float = Field(gt=0)
-    question_count: int = Field(gt=0)
+    question_count: int = Field(default=0, ge=0)
     starts_at: datetime
     closes_at: datetime
     random_selection: bool = True
     enforce_question_time: bool = False
+    # Duración total en minutos; solo aplica sin control de tiempo por pregunta.
+    duration_minutes: Optional[int] = Field(default=None, ge=1, le=1440)
     require_camera: bool = True
     require_attempt_video: bool = False
     max_attempts: int = Field(default=1, ge=1)
@@ -105,6 +114,12 @@ class CreateExamRequest(BaseModel):
 
 class InviteRequest(BaseModel):
     emails: list[EmailStr] = Field(min_length=1)
+    # Exige cámara a estos invitados aunque el examen no la tenga habilitada.
+    require_camera: bool = False
+
+
+class UpdateInvitationCameraRequest(BaseModel):
+    require_camera: bool
 
 
 class SubmitAnswerRequest(BaseModel):
@@ -201,6 +216,7 @@ class ExamResponse(BaseModel):
     random_selection: bool
     starts_at: datetime
     enforce_question_time: bool
+    duration_minutes: Optional[int] = None
     require_camera: bool
     require_attempt_video: bool
     max_attempts: int
@@ -209,6 +225,7 @@ class ExamResponse(BaseModel):
     attempt_cooldown_enabled: bool
     attempt_cooldown_seconds: int
     question_bank_id: UUID
+    bank_configs: list[ExamBankConfigSchema] = []
     has_attempts: bool = False
 
 
@@ -217,6 +234,7 @@ class InvitationResponse(BaseModel):
     invitee_email: str
     token: str
     status: str
+    require_camera: bool = False
 
 
 class InvitationDetailResponse(BaseModel):
@@ -230,6 +248,8 @@ class InvitationDetailResponse(BaseModel):
     attempts_completed: int = 0
     attempts_total: int = 1
     invite_link: str
+    require_camera: bool = False
+    camera_required: bool = False
 
 
 class AttemptResponse(BaseModel):
@@ -314,15 +334,11 @@ class ExamSessionResponse(BaseModel):
 class CreateWhiteboardRequest(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     background_color: Optional[str] = None
-    width: Optional[int] = None
-    height: Optional[int] = None
 
 
 class UpdateWhiteboardRequest(BaseModel):
     name: Optional[str] = Field(default=None, max_length=255)
     background_color: Optional[str] = None
-    width: Optional[int] = None
-    height: Optional[int] = None
     content: Optional[list[dict[str, Any]]] = None
     thumbnail: Optional[str] = None
 
@@ -335,8 +351,6 @@ class WhiteboardSummaryResponse(BaseModel):
     id: UUID
     name: str
     background_color: str
-    width: int
-    height: int
     thumbnail: Optional[str] = None
     created_at: datetime
     updated_at: datetime

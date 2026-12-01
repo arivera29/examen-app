@@ -1,56 +1,11 @@
 <h1>Pizarras</h1>
 
-<mat-card class="form-card">
-  @if (!showForm) {
-    <button mat-flat-button color="primary" (click)="openCreateForm()">
-      <mat-icon>add</mat-icon>
-      Nueva pizarra
-    </button>
-  } @else {
-    <h2>Nueva pizarra</h2>
-    <form [formGroup]="form" (ngSubmit)="create()" class="create-form">
-      <mat-form-field appearance="outline" class="name-field">
-        <mat-label>Nombre</mat-label>
-        <input matInput formControlName="name" maxlength="255" cdkFocusInitial />
-      </mat-form-field>
-      <mat-form-field appearance="outline">
-        <mat-label>Tamaño del lienzo</mat-label>
-        <mat-select formControlName="size">
-          @for (preset of sizePresets; track preset.label; let i = $index) {
-            <mat-option [value]="i">{{ preset.label }}</mat-option>
-          }
-        </mat-select>
-      </mat-form-field>
-      <div class="bg-field">
-        <span class="bg-label">Color del lienzo</span>
-        <div class="swatches">
-          @for (preset of backgroundPresets; track preset.value) {
-            <button
-              type="button"
-              class="swatch"
-              [style.background]="preset.value"
-              [class.selected]="form.controls.background_color.value === preset.value"
-              [matTooltip]="preset.label"
-              [attr.aria-label]="preset.label"
-              (click)="form.controls.background_color.setValue(preset.value)"
-            ></button>
-          }
-          <input
-            type="color"
-            class="color-input"
-            [value]="form.controls.background_color.value"
-            (input)="form.controls.background_color.setValue($any($event.target).value)"
-            matTooltip="Color personalizado"
-          />
-        </div>
-      </div>
-      <div class="actions">
-        <button mat-button type="button" (click)="cancelForm()">Cancelar</button>
-        <button mat-flat-button color="primary" type="submit" [disabled]="form.invalid || creating">Crear y abrir</button>
-      </div>
-    </form>
-  }
-</mat-card>
+<div class="page-actions">
+  <button mat-flat-button color="primary" (click)="create()" [disabled]="creating || loading">
+    <mat-icon>add</mat-icon>
+    {{ creating ? 'Creando…' : 'Nueva pizarra' }}
+  </button>
+</div>
 
 @if (loading) {
   <p class="empty">Cargando pizarras…</p>
@@ -75,7 +30,7 @@
           } @else {
             <div class="wb-text">
               <strong class="wb-name" [title]="wb.name">{{ wb.name }}</strong>
-              <span class="wb-meta">Editada {{ wb.updated_at | date: 'dd/MM/yyyy HH:mm' }} · {{ wb.width }}×{{ wb.height }}</span>
+              <span class="wb-meta">Editada {{ wb.updated_at | date: 'dd/MM/yyyy HH:mm' }}</span>
             </div>
             <button mat-icon-button [matMenuTriggerFor]="menu" aria-label="Más opciones">
               <mat-icon>more_vert</mat-icon>

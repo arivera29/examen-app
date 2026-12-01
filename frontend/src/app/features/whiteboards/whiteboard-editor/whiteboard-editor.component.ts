@@ -13,18 +13,18 @@ import { NgStyle, NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { MatButtonModule } from '@angular/material/button';
-import { MatButtonToggleModule } from '@angular/material/button-toggle';
 import { MatDividerModule } from '@angular/material/divider';
 import { MatIconModule } from '@angular/material/icon';
 import { MatMenuModule } from '@angular/material/menu';
 import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
-import { MatSelectModule } from '@angular/material/select';
 import { MatSliderModule } from '@angular/material/slider';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { ApiService } from '../../../core/services/api.service';
+import { LayoutService } from '../../../core/services/layout.service';
 import {
   BACKGROUND_PRESETS,
+  Bounds,
   COLOR_PRESETS,
   DEFAULT_TOOL_STYLE,
   DrawTool,
@@ -47,6 +47,7 @@ import {
   drawElement,
   drawGrid,
   getBounds,
+  getContentBounds,
   hitTest,
   isDarkColor,
   measureText,
@@ -86,6 +87,10 @@ const HISTORY_LIMIT = 100;
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 4;
 const EXPORT_MAX_PIXELS = 16_000_000;
+const EXPORT_MAX_SIDE = 16_000;
+const EXPORT_PADDING = 32;
+const THUMB_WIDTH = 480;
+const THUMB_HEIGHT = 300;
 
 @Component({
   selector: 'app-whiteboard-editor',
@@ -96,16 +101,15 @@ const EXPORT_MAX_PIXELS = 16_000_000;
     FormsModule,
     RouterLink,
     MatButtonModule,
-    MatButtonToggleModule,
     MatDividerModule,
     MatIconModule,
     MatMenuModule,
     MatProgressSpinnerModule,
-    MatSelectModule,
     MatSliderModule,
     MatSnackBarModule,
     MatTooltipModule,
   ],
+  host: { '[class.focus]': 'focusMode' },
   templateUrl: './whiteboard-editor.component.html',
   styleUrl: './whiteboard-editor.component.scss',
 })
@@ -115,6 +119,7 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
   private readonly router = inject(Router);
   private readonly snackBar = inject(MatSnackBar);
   private readonly zone = inject(NgZone);
+  private readonly layout = inject(LayoutService);
 
   @ViewChild('viewport') viewportRef?: ElementRef<HTMLDivElement>;
   @ViewChild('canvas') canvasRef?: ElementRef<HTMLCanvasElement>;
@@ -123,10 +128,11 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
   readonly colorPresets = COLOR_PRESETS;
   readonly backgroundPresets = BACKGROUND_PRESETS;
   readonly fontFamilies = FONT_FAMILIES;
-  readonly lineStyles: { value: LineStyle; label: string }[] = [
-    { value: 'solid', label: 'Continua' },
-    { value: 'dashed', label: 'Discontinua' },
-    { value: 'dotted', label: 'Punteada' },
+  readonly opacityPresets = [0.25, 0.5, 0.75, 1];
+  readonly lineStyles: { value: LineStyle; label: string; dash: string | null }[] = [
+    { value: 'solid', label: 'Línea continua', dash: null },
+    { value: 'dashed', label: 'Línea discontinua', dash: '6 4' },
+    { value: 'dotted', label: 'Línea punteada', dash: '0.1 5' },
   ];
   readonly drawingTools: ToolDef[] = [
     { id: 'select', icon: 'near_me', label: 'Seleccionar y mover', shortcut: 'V' },
@@ -148,8 +154,6 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
   name = '';
   private savedName = '';
   background = '#ffffff';
-  boardWidth = 1920;
-  boardHeight = 1080;
   elements: WhiteboardElement[] = [];
   loading = true;
 
@@ -157,8 +161,13 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
   style: ToolStyle = { ...DEFAULT_TOOL_STYLE };
   selectedId: string | null = null;
   showGrid = false;
+  /** Cámara del lienzo infinito: coordenada del mundo en la esquina superior izquierda y zoom. */
   scale = 1;
-  private fitMode = true;
+  private camX = 0;
+  private camY = 0;
+  private viewW = 0;
+  private viewH = 0;
+  spaceHeld = false;
 
   saveState: SaveState = 'saved';
   textEditor: TextEditorState | null = null;
@@ -178,7 +187,7 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
   private resizeHandle: 1 | 2 = 2;
   private changedDuringPointer = false;
   private hoverPoint: { x: number; y: number } | null = null;
-  private panStart = { x: 0, y: 0, left: 0, top: 0 };
+  private panStart = { x: 0, y: 0, camX: 0, camY: 0 };
 
   private autosaveTimer: ReturnType<typeof setTimeout> | null = null;
   private changeVersion = 0;
@@ -193,11 +202,12 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
         this.name = whiteboard.name;
         this.savedName = whiteboard.name;
         this.background = whiteboard.background_color;
-        this.boardWidth = whiteboard.width;
-        this.boardHeight = whiteboard.height;
         this.elements = sanitizeElements(whiteboard.content);
         this.loading = false;
-        setTimeout(() => this.fitToScreen());
+        setTimeout(() => {
+          this.updateViewSize();
+          this.fitToContent(true);
+        });
       },
       error: (err) => {
         this.snackBar.open(err.error?.detail || 'No se pudo cargar la pizarra', 'Cerrar', { duration: 4000 });
@@ -207,15 +217,22 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
   }
 
   ngAfterViewInit(): void {
+    window.addEventListener('keydown', this.keydownListener, true);
     this.zone.runOutsideAngular(() => {
       this.resizeObserver = new ResizeObserver(() => {
-        if (this.fitMode && !this.loading) this.zone.run(() => this.fitToScreen());
+        if (this.loading) return;
+        this.zone.run(() => {
+          this.updateViewSize();
+          this.invalidateLayer();
+        });
       });
       if (this.viewportRef) this.resizeObserver.observe(this.viewportRef.nativeElement);
     });
   }
 
   ngOnDestroy(): void {
+    this.layout.setFocusMode(false);
+    window.removeEventListener('keydown', this.keydownListener, true);
     this.resizeObserver?.disconnect();
     if (this.autosaveTimer) clearTimeout(this.autosaveTimer);
     if (this.textEditor) this.commitText();
@@ -239,6 +256,15 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
     return 'none';
   }
 
+  get focusMode(): boolean {
+    return this.layout.focusMode();
+  }
+
+  /** Oculta (o vuelve a mostrar) el menú principal y la barra superior de la aplicación. */
+  toggleFocusMode(): void {
+    this.layout.toggleFocusMode();
+  }
+
   get canUndo(): boolean {
     return this.undoStack.length > 0;
   }
@@ -251,20 +277,14 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
     return Math.round(this.scale * 100);
   }
 
-  get canvasCssWidth(): number {
-    return this.boardWidth * this.scale;
-  }
-
-  get canvasCssHeight(): number {
-    return this.boardHeight * this.scale;
-  }
-
   get viewportIsDark(): boolean {
     return isDarkColor(this.background);
   }
 
   get cursorClass(): string {
-    if (this.tool === 'select') return this.pointerMode === 'pan' ? 'cursor-grabbing' : 'cursor-default';
+    if (this.pointerMode === 'pan') return 'cursor-grabbing';
+    if (this.spaceHeld) return 'cursor-grab';
+    if (this.tool === 'select') return 'cursor-default';
     if (this.tool === 'text') return 'cursor-text';
     if (this.tool === 'eraser') return 'cursor-none';
     return 'cursor-crosshair';
@@ -287,8 +307,8 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
     if (!this.textEditor) return {};
     const size = measureText({ ...this.style, fontSize: this.style.fontSize, text: this.textEditor.value || ' ' });
     return {
-      left: `${this.textEditor.x * this.scale}px`,
-      top: `${this.textEditor.y * this.scale}px`,
+      left: `${(this.textEditor.x - this.camX) * this.scale}px`,
+      top: `${(this.textEditor.y - this.camY) * this.scale}px`,
       width: `${(size.w + this.style.fontSize) * this.scale}px`,
       height: `${size.h * this.scale + 4}px`,
       'font-size': `${this.style.fontSize * this.scale}px`,
@@ -424,28 +444,43 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
   // Renderizado
   // ---------------------------------------------------------------------------
 
+  /** Píxeles del canvas por unidad del mundo (zoom × densidad de pantalla). */
   private get renderScale(): number {
-    return Math.min(Math.max(this.scale * (window.devicePixelRatio || 1), 0.25), 3);
+    return this.scale * (window.devicePixelRatio || 1);
+  }
+
+  /** Región del mundo visible en el viewport. */
+  get visibleRegion(): Bounds {
+    return { x: this.camX, y: this.camY, w: this.viewW / this.scale, h: this.viewH / this.scale };
+  }
+
+  private updateViewSize(): void {
+    const viewport = this.viewportRef?.nativeElement;
+    if (!viewport) return;
+    this.viewW = Math.max(viewport.clientWidth, 1);
+    this.viewH = Math.max(viewport.clientHeight, 1);
   }
 
   private invalidateLayer(): void {
-    renderLayer(this.layerCanvas, this.elements, this.boardWidth, this.boardHeight, this.renderScale, this.hiddenId);
+    renderLayer(this.layerCanvas, this.elements, this.visibleRegion, this.renderScale, this.hiddenId);
     this.render();
   }
 
   render(): void {
     const canvas = this.canvasRef?.nativeElement;
-    if (!canvas) return;
+    if (!canvas || !this.viewW) return;
     const rs = this.renderScale;
-    const pxW = Math.round(this.boardWidth * rs);
-    const pxH = Math.round(this.boardHeight * rs);
+    const region = this.visibleRegion;
+    const pxW = Math.max(1, Math.round(region.w * rs));
+    const pxH = Math.max(1, Math.round(region.h * rs));
     if (canvas.width !== pxW || canvas.height !== pxH) {
       canvas.width = pxW;
       canvas.height = pxH;
     }
     if (this.layerCanvas.width !== pxW || this.layerCanvas.height !== pxH) {
-      renderLayer(this.layerCanvas, this.elements, this.boardWidth, this.boardHeight, rs, this.hiddenId);
+      renderLayer(this.layerCanvas, this.elements, region, rs, this.hiddenId);
     }
+    const world = (c: CanvasRenderingContext2D) => c.setTransform(rs, 0, 0, rs, -this.camX * rs, -this.camY * rs);
 
     const ctx = canvas.getContext('2d')!;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -454,8 +489,8 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
     ctx.fillStyle = this.background;
     ctx.fillRect(0, 0, pxW, pxH);
     if (this.showGrid) {
-      ctx.setTransform(rs, 0, 0, rs, 0, 0);
-      drawGrid(ctx, this.boardWidth, this.boardHeight, this.background);
+      world(ctx);
+      drawGrid(ctx, region, this.background, 1 / this.scale);
       ctx.setTransform(1, 0, 0, 1, 0, 0);
     }
 
@@ -465,18 +500,18 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
       this.workCanvas.height = pxH;
       const work = this.workCanvas.getContext('2d')!;
       work.drawImage(this.layerCanvas, 0, 0);
-      work.setTransform(rs, 0, 0, rs, 0, 0);
+      world(work);
       drawElement(work, this.draft);
       ctx.drawImage(this.workCanvas, 0, 0);
     } else {
       ctx.drawImage(this.layerCanvas, 0, 0);
       if (this.draft) {
-        ctx.setTransform(rs, 0, 0, rs, 0, 0);
+        world(ctx);
         drawElement(ctx, this.draft);
       }
     }
 
-    ctx.setTransform(rs, 0, 0, rs, 0, 0);
+    world(ctx);
     this.drawSelectionOverlay(ctx);
     this.drawEraserCursor(ctx);
   }
@@ -528,34 +563,66 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
   // Zoom
   // ---------------------------------------------------------------------------
 
-  fitToScreen(): void {
-    const viewport = this.viewportRef?.nativeElement;
-    if (!viewport) return;
-    const availableW = Math.max(viewport.clientWidth - 32, 100);
-    const availableH = Math.max(viewport.clientHeight - 32, 100);
-    this.fitMode = true;
-    this.applyScale(Math.min(availableW / this.boardWidth, availableH / this.boardHeight));
-  }
-
-  zoomBy(factor: number): void {
-    this.fitMode = false;
-    this.applyScale(this.scale * factor);
-  }
-
-  resetZoom(): void {
-    this.fitMode = false;
-    this.applyScale(1);
-  }
-
-  private applyScale(scale: number): void {
-    this.scale = Math.min(Math.max(scale, MIN_ZOOM), MAX_ZOOM);
+  /** Encuadra todo el contenido; sin contenido, vuelve al origen al 100 %. */
+  fitToContent(initial = false): void {
+    const bounds = getContentBounds(this.elements, 40);
+    if (!bounds) {
+      this.scale = 1;
+      this.camX = 0;
+      this.camY = 0;
+      this.invalidateLayer();
+      return;
+    }
+    const fit = Math.min(this.viewW / bounds.w, this.viewH / bounds.h);
+    // Al abrir no se amplía más allá del 100 % para no agrandar dibujos pequeños.
+    const scale = clamp(initial ? Math.min(fit, 1) : fit, MIN_ZOOM, MAX_ZOOM);
+    this.scale = scale;
+    this.camX = bounds.x + bounds.w / 2 - this.viewW / scale / 2;
+    this.camY = bounds.y + bounds.h / 2 - this.viewH / scale / 2;
     this.invalidateLayer();
   }
 
+  zoomBy(factor: number): void {
+    this.zoomAt(this.scale * factor, this.viewW / 2, this.viewH / 2);
+  }
+
+  resetZoom(): void {
+    this.zoomAt(1, this.viewW / 2, this.viewH / 2);
+  }
+
+  /** Cambia el zoom manteniendo fijo el punto de pantalla (sx, sy). */
+  private zoomAt(scale: number, sx: number, sy: number): void {
+    const next = clamp(scale, MIN_ZOOM, MAX_ZOOM);
+    const wx = this.camX + sx / this.scale;
+    const wy = this.camY + sy / this.scale;
+    this.scale = next;
+    this.camX = wx - sx / next;
+    this.camY = wy - sy / next;
+    this.invalidateLayer();
+  }
+
+  /** Rueda: desplaza el lienzo; con Ctrl (o gesto de pellizco) hace zoom sobre el cursor. */
   onWheel(event: WheelEvent): void {
-    if (!event.ctrlKey && !event.metaKey) return;
     event.preventDefault();
-    this.zoomBy(event.deltaY < 0 ? 1.1 : 1 / 1.1);
+    if (this.textEditor) this.commitText();
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.viewH : 1;
+    if (event.ctrlKey || event.metaKey) {
+      const rect = this.canvasRef!.nativeElement.getBoundingClientRect();
+      const factor = Math.exp((-event.deltaY * unit) / 500);
+      this.zoomAt(this.scale * factor, event.clientX - rect.left, event.clientY - rect.top);
+      return;
+    }
+    const horizontal = event.shiftKey && !event.deltaX;
+    const dx = horizontal ? event.deltaY : event.deltaX;
+    const dy = horizontal ? 0 : event.deltaY;
+    this.camX += (dx * unit) / this.scale;
+    this.camY += (dy * unit) / this.scale;
+    this.invalidateLayer();
+  }
+
+  private startPan(event: PointerEvent): void {
+    this.panStart = { x: event.clientX, y: event.clientY, camX: this.camX, camY: this.camY };
+    this.pointerMode = 'pan';
   }
 
   // ---------------------------------------------------------------------------
@@ -565,8 +632,8 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
   private toBoard(event: PointerEvent | MouseEvent): { x: number; y: number } {
     const rect = this.canvasRef!.nativeElement.getBoundingClientRect();
     return {
-      x: ((event.clientX - rect.left) / rect.width) * this.boardWidth,
-      y: ((event.clientY - rect.top) / rect.height) * this.boardHeight,
+      x: this.camX + (event.clientX - rect.left) / this.scale,
+      y: this.camY + (event.clientY - rect.top) / this.scale,
     };
   }
 
@@ -578,13 +645,21 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
   }
 
   onPointerDown(event: PointerEvent): void {
-    if (event.button !== 0 || this.loading) return;
+    if (this.loading || this.pointerMode !== 'none') return;
+    // Botón central o barra espaciadora: desplazar el lienzo con cualquier herramienta.
+    const panGesture = event.button === 1 || (event.button === 0 && this.spaceHeld);
+    if (event.button !== 0 && !panGesture) return;
     if (this.textEditor) {
       this.commitText();
-      if (this.tool !== 'text') return;
+      if (this.tool !== 'text' && !panGesture) return;
     }
     const p = this.toBoard(event);
     (event.target as HTMLElement).setPointerCapture(event.pointerId);
+    if (panGesture) {
+      event.preventDefault();
+      this.startPan(event);
+      return;
+    }
     this.pointerStart = p;
     this.changedDuringPointer = false;
     const s = this.style;
@@ -674,9 +749,7 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
     }
 
     this.selectedId = null;
-    const viewport = this.viewportRef!.nativeElement;
-    this.panStart = { x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
-    this.pointerMode = 'pan';
+    this.startPan(event);
   }
 
   private beginTransform(el: WhiteboardElement, mode: 'move' | 'resize'): void {
@@ -685,7 +758,7 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
     this.draft = el;
     this.hiddenId = el.id;
     this.pointerMode = mode;
-    renderLayer(this.layerCanvas, this.elements, this.boardWidth, this.boardHeight, this.renderScale, this.hiddenId);
+    renderLayer(this.layerCanvas, this.elements, this.visibleRegion, this.renderScale, this.hiddenId);
   }
 
   onPointerMove(event: PointerEvent): void {
@@ -732,12 +805,11 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
       case 'erase-object':
         this.eraseObjectsAt(p);
         break;
-      case 'pan': {
-        const viewport = this.viewportRef!.nativeElement;
-        viewport.scrollLeft = this.panStart.left - (event.clientX - this.panStart.x);
-        viewport.scrollTop = this.panStart.top - (event.clientY - this.panStart.y);
+      case 'pan':
+        this.camX = this.panStart.camX - (event.clientX - this.panStart.x) / this.scale;
+        this.camY = this.panStart.camY - (event.clientY - this.panStart.y) / this.scale;
+        this.invalidateLayer();
         return;
-      }
       default:
         if (this.tool !== 'eraser') return;
     }
@@ -792,7 +864,7 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
     if (remaining.length !== this.elements.length) {
       this.elements = remaining;
       this.changedDuringPointer = true;
-      renderLayer(this.layerCanvas, this.elements, this.boardWidth, this.boardHeight, this.renderScale);
+      renderLayer(this.layerCanvas, this.elements, this.visibleRegion, this.renderScale);
     }
   }
 
@@ -1048,34 +1120,50 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
       });
   }
 
+  /** Miniatura 16:10 con todo el contenido centrado; null si la pizarra está vacía. */
   private buildThumbnail(): string | null {
     try {
-      const scale = Math.min(480 / this.boardWidth, 480 / this.boardHeight);
-      const canvas = renderBoardToCanvas(this.elements, this.boardWidth, this.boardHeight, this.background, scale);
-      return canvas.toDataURL('image/jpeg', 0.8);
+      const bounds = getContentBounds(this.elements, EXPORT_PADDING);
+      if (!bounds) return null;
+      const scale = Math.min(THUMB_WIDTH / bounds.w, THUMB_HEIGHT / bounds.h, 1);
+      const region: Bounds = {
+        x: bounds.x + bounds.w / 2 - THUMB_WIDTH / scale / 2,
+        y: bounds.y + bounds.h / 2 - THUMB_HEIGHT / scale / 2,
+        w: THUMB_WIDTH / scale,
+        h: THUMB_HEIGHT / scale,
+      };
+      return renderBoardToCanvas(this.elements, region, this.background, scale).toDataURL('image/jpeg', 0.8);
     } catch {
       return null;
     }
   }
 
   // ---------------------------------------------------------------------------
-  // Exportación
+  // Exportación: se exporta el área que ocupa el contenido, con un margen.
   // ---------------------------------------------------------------------------
 
-  private exportScale(): number {
-    const maxScale = Math.sqrt(EXPORT_MAX_PIXELS / (this.boardWidth * this.boardHeight));
-    return Math.max(1, Math.min(2, maxScale));
+  private exportRegion(): Bounds | null {
+    if (this.textEditor) this.commitText();
+    const bounds = getContentBounds(this.elements, EXPORT_PADDING);
+    if (!bounds) this.snackBar.open('La pizarra está vacía: no hay nada que exportar', 'Cerrar', { duration: 3000 });
+    return bounds;
+  }
+
+  private exportScale(region: Bounds): number {
+    const byPixels = Math.sqrt(EXPORT_MAX_PIXELS / (region.w * region.h));
+    const bySide = EXPORT_MAX_SIDE / Math.max(region.w, region.h);
+    return Math.min(2, byPixels, bySide);
   }
 
   async exportPng(transparent = false): Promise<void> {
-    if (this.textEditor) this.commitText();
+    const region = this.exportRegion();
+    if (!region) return;
     try {
       const canvas = renderBoardToCanvas(
         this.elements,
-        this.boardWidth,
-        this.boardHeight,
+        region,
         transparent ? null : this.background,
-        this.exportScale(),
+        this.exportScale(region),
       );
       downloadBlob(await canvasToPngBlob(canvas), safeFileName(this.name, 'png'));
     } catch {
@@ -1084,21 +1172,16 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
   }
 
   exportPdf(pageSize: PdfPageSize): void {
-    if (this.textEditor) this.commitText();
+    const region = this.exportRegion();
+    if (!region) return;
     try {
-      const canvas = renderBoardToCanvas(
-        this.elements,
-        this.boardWidth,
-        this.boardHeight,
-        this.background,
-        this.exportScale(),
-      );
+      const canvas = renderBoardToCanvas(this.elements, region, this.background, this.exportScale(region));
       const pdf = buildPdfFromCanvas(canvas, {
         title: this.name,
         background: this.background,
         pageSize,
-        logicalWidth: this.boardWidth,
-        logicalHeight: this.boardHeight,
+        logicalWidth: region.w,
+        logicalHeight: region.h,
       });
       downloadBlob(pdf, safeFileName(this.name, 'pdf'));
     } catch {
@@ -1110,7 +1193,12 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
   // Atajos de teclado
   // ---------------------------------------------------------------------------
 
-  @HostListener('window:keydown', ['$event'])
+  /**
+   * Se escucha en fase de captura: así los atajos (p. ej. Escape) funcionan aunque el foco
+   * esté en un botón con tooltip, que de otro modo consume la tecla.
+   */
+  private readonly keydownListener = (event: KeyboardEvent) => this.onKeydown(event);
+
   onKeydown(event: KeyboardEvent): void {
     const target = event.target as HTMLElement | null;
     if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
@@ -1118,6 +1206,15 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
 
     const key = event.key.toLowerCase();
     const mod = event.ctrlKey || event.metaKey;
+    if (key === ' ') {
+      event.preventDefault();
+      if (!this.spaceHeld) {
+        this.spaceHeld = true;
+        this.hoverPoint = null;
+        this.render();
+      }
+      return;
+    }
     if (mod && key === 'z') {
       event.preventDefault();
       if (event.shiftKey) this.redo();
@@ -1146,13 +1243,37 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
       this.deleteSelected();
       return;
     }
+    if (event.shiftKey && event.code === 'Digit1') {
+      this.fitToContent();
+      return;
+    }
+    if (event.shiftKey && event.code === 'Digit0') {
+      this.resetZoom();
+      return;
+    }
+    if (key === 'f') {
+      this.toggleFocusMode();
+      return;
+    }
     if (key === 'escape') {
+      // Escape primero deselecciona; sin selección, sale del modo enfoque.
+      if (!this.selectedId && this.focusMode) this.toggleFocusMode();
       this.selectedId = null;
       this.render();
       return;
     }
     const tool = [...this.drawingTools, ...this.shapeTools].find((t) => t.shortcut.toLowerCase() === key);
     if (tool) this.setTool(tool.id);
+  }
+
+  @HostListener('window:keyup', ['$event'])
+  onKeyup(event: KeyboardEvent): void {
+    if (event.key === ' ') this.spaceHeld = false;
+  }
+
+  @HostListener('window:blur')
+  onWindowBlur(): void {
+    this.spaceHeld = false;
   }
 
   @HostListener('window:beforeunload', ['$event'])
@@ -1162,6 +1283,10 @@ export class WhiteboardEditorComponent implements OnInit, AfterViewInit, OnDestr
       event.returnValue = '';
     }
   }
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(Math.max(value, min), max);
 }
 
 function round(value: number): number {
