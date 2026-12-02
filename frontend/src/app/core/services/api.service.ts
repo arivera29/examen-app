@@ -165,6 +165,11 @@ export class ApiService {
     return this.http.delete<void>(`${this.baseUrl}/exams/${examId}`);
   }
 
+  /** Clona la configuración del examen; las invitaciones no se copian. */
+  cloneExam(examId: string): Observable<Exam> {
+    return this.http.post<Exam>(`${this.baseUrl}/exams/${examId}/clone`, {});
+  }
+
   getExam(examId: string): Observable<Exam> {
     return this.http.get<Exam>(`${this.baseUrl}/exams/${examId}`);
   }

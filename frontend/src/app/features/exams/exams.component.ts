@@ -47,6 +47,7 @@ export class ExamsComponent implements OnInit {
   banks: QuestionBank[] = [];
   showForm = false;
   editingExamId: string | null = null;
+  cloningExamId: string | null = null;
 
   form = this.fb.group({
     title: ['', Validators.required],
@@ -432,6 +433,29 @@ export class ExamsComponent implements OnInit {
       return detail;
     }
     return 'Error';
+  }
+
+  /** Clona la configuración (sin invitaciones) y abre la copia para revisarla. */
+  cloneExam(exam: Exam): void {
+    if (this.cloningExamId) return;
+    this.cloningExamId = exam.id;
+    this.api.cloneExam(exam.id).subscribe({
+      next: (clone) => {
+        this.cloningExamId = null;
+        this.exams = [clone, ...this.exams.filter((e) => e.id !== clone.id)];
+        this.openEditForm(clone);
+        this.loadData();
+        this.snackBar.open(
+          'Examen clonado sin invitaciones. Revisa el título y las fechas de la copia.',
+          'OK',
+          { duration: 4000 },
+        );
+      },
+      error: (err) => {
+        this.cloningExamId = null;
+        this.snackBar.open(this.formatApiError(err), 'Cerrar', { duration: 4000 });
+      },
+    });
   }
 
   deleteExam(exam: Exam): void {

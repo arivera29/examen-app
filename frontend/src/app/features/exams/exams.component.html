@@ -252,6 +252,15 @@
           </button>
           <button
             mat-icon-button
+            (click)="cloneExam(exam)"
+            [disabled]="cloningExamId !== null"
+            matTooltip="Clonar configuración (sin invitaciones)"
+            [attr.aria-label]="'Clonar ' + exam.title"
+          >
+            <mat-icon>content_copy</mat-icon>
+          </button>
+          <button
+            mat-icon-button
             color="warn"
             (click)="deleteExam(exam)"
             matTooltip="Eliminar examen"

@@ -38,6 +38,7 @@ from app.application.exam_timing import (
     is_exam_not_yet_open,
 )
 from app.application.use_cases import (
+    CloneExamUseCase,
     CreateExamUseCase,
     FinalizeExpiredAttemptsUseCase,
     CreateQuestionBankUseCase,
@@ -648,6 +649,21 @@ def update_exam(
     )
     try:
         exam = use_case.execute(user_id, exam_id, request.model_dump())
+        return _exam_to_response(exam, SQLAlchemyAttemptRepository(db))
+    except DomainError as e:
+        _handle_domain_error(e)
+
+
+@router.post("/exams/{exam_id}/clone", response_model=ExamResponse, status_code=201)
+def clone_exam(
+    exam_id: UUID,
+    user_id: UUID = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Clona la configuración del examen. Las invitaciones no se copian."""
+    use_case = CloneExamUseCase(SQLAlchemyExamRepository(db))
+    try:
+        exam = use_case.execute(user_id, exam_id)
         return _exam_to_response(exam, SQLAlchemyAttemptRepository(db))
     except DomainError as e:
         _handle_domain_error(e)

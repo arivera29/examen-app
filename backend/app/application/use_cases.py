@@ -1,5 +1,5 @@
-from dataclasses import dataclass
-from datetime import datetime, timezone
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
 import logging
 from uuid import UUID
 
@@ -854,6 +854,78 @@ class UpdateExamUseCase:
         exam.selected_question_ids = selected_ids
         exam.question_configs = configs
         return self._exam_repo.update(exam)
+
+
+CLONE_TITLE_PREFIX = "Copia de "
+MAX_EXAM_TITLE_LENGTH = 255
+
+
+def build_clone_title(title: str) -> str:
+    return f"{CLONE_TITLE_PREFIX}{title}"[:MAX_EXAM_TITLE_LENGTH]
+
+
+def resolve_clone_schedule(
+    starts_at: datetime, closes_at: datetime, now: datetime | None = None
+) -> tuple[datetime, datetime]:
+    """Conserva las fechas si siguen vigentes; si ya cerró, mueve la ventana a partir de ahora.
+
+    Al desplazarla se conserva la duración original de la ventana de disponibilidad.
+    """
+    now = now or datetime.now(timezone.utc)
+    if starts_at.tzinfo is None:
+        starts_at = starts_at.replace(tzinfo=timezone.utc)
+    if closes_at.tzinfo is None:
+        closes_at = closes_at.replace(tzinfo=timezone.utc)
+    if closes_at > now:
+        return starts_at, closes_at
+    window = closes_at - starts_at
+    if window.total_seconds() <= 0:
+        window = timedelta(days=7)
+    return now, now + window
+
+
+class CloneExamUseCase:
+    """Crea un examen nuevo con la misma configuración de otro.
+
+    Solo se copia la configuración: no se copian invitaciones, intentos, respuestas
+    ni evidencias. El examen clonado queda en borrador.
+    """
+
+    def __init__(self, exam_repo: ExamRepository):
+        self._exam_repo = exam_repo
+
+    def execute(self, owner_id: UUID, exam_id: UUID) -> Exam:
+        source = self._exam_repo.get_by_id(exam_id)
+        if not source or source.owner_id != owner_id:
+            raise NotFoundError("Exam not found")
+
+        starts_at, closes_at = resolve_clone_schedule(source.starts_at, source.closes_at)
+        clone = Exam(
+            title=build_clone_title(source.title),
+            description=source.description,
+            owner_id=owner_id,
+            question_bank_id=source.question_bank_id,
+            mode=source.mode,
+            total_score=source.total_score,
+            question_count=source.question_count,
+            starts_at=starts_at,
+            closes_at=closes_at,
+            random_selection=source.random_selection,
+            enforce_question_time=source.enforce_question_time,
+            duration_minutes=source.duration_minutes,
+            require_camera=source.require_camera,
+            require_attempt_video=source.require_camera and source.require_attempt_video,
+            max_attempts=source.max_attempts,
+            attempt_policy=source.attempt_policy,
+            proctoring_sensitivity=source.proctoring_sensitivity,
+            attempt_cooldown_enabled=source.attempt_cooldown_enabled,
+            attempt_cooldown_seconds=source.attempt_cooldown_seconds,
+            status=ExamStatus.DRAFT,
+            selected_question_ids=list(source.selected_question_ids),
+            question_configs=[replace(config) for config in source.question_configs],
+            bank_configs=[replace(config) for config in source.bank_configs],
+        )
+        return self._exam_repo.create(clone)
 
 
 class DeleteExamUseCase:

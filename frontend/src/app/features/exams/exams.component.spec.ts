@@ -22,6 +22,7 @@ describe('ExamsComponent (multi-banco)', () => {
       'getQuestionBanks',
       'createExam',
       'updateExam',
+      'cloneExam',
     ]);
     api.getExams.and.returnValue(of([]));
     api.getQuestionBanks.and.returnValue(of(banks));
@@ -107,5 +108,37 @@ describe('ExamsComponent (multi-banco)', () => {
     component.saveExam();
     const payload = api.createExam.calls.mostRecent().args[0] as Record<string, unknown>;
     expect(payload['duration_minutes']).toBeNull();
+  });
+
+  it('clona un examen y abre la copia en el formulario de edición', () => {
+    const clone = {
+      id: 'clone-1',
+      title: 'Copia de Parcial',
+      description: '',
+      mode: 'real',
+      status: 'draft',
+      total_score: 50,
+      question_count: 3,
+      starts_at: new Date(Date.now() + 3600_000).toISOString(),
+      closes_at: new Date(Date.now() + 7 * 86400_000).toISOString(),
+      random_selection: true,
+      enforce_question_time: false,
+      require_camera: false,
+      require_attempt_video: false,
+      max_attempts: 1,
+      attempt_policy: 'flexible',
+      question_bank_id: 'b1',
+      bank_configs: [{ question_bank_id: 'b1', question_count: 3 }],
+      has_attempts: false,
+    } as unknown as Exam;
+    api.cloneExam.and.returnValue(of(clone));
+
+    component.cloneExam({ ...clone, id: 'source-1', title: 'Parcial' } as Exam);
+
+    expect(api.cloneExam).toHaveBeenCalledOnceWith('source-1');
+    expect(component.showForm).toBeTrue();
+    expect(component.editingExamId).toBe('clone-1');
+    expect(component.form.get('title')?.value).toBe('Copia de Parcial');
+    expect(component.cloningExamId).toBeNull();
   });
 });
