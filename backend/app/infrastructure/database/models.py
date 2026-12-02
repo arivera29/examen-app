@@ -131,6 +131,7 @@ class ExamModel(Base):
     max_attempts = Column(Integer, default=1, nullable=False)
     attempt_policy = Column(String(20), default=AttemptPolicy.FLEXIBLE.value, nullable=False)
     proctoring_sensitivity = Column(Float, default=0.4, nullable=False)
+    passing_score = Column(Float, nullable=True)
     attempt_cooldown_enabled = Column(Boolean, default=False, nullable=False)
     attempt_cooldown_seconds = Column(Integer, default=0, nullable=False)
     selected_question_ids = Column(JSON, default=list)
@@ -295,6 +296,17 @@ def _apply_schema_updates():
                     text(
                         "ALTER TABLE exams ADD COLUMN require_attempt_video "
                         "BOOLEAN NOT NULL DEFAULT FALSE"
+                    )
+                )
+            if "passing_score" not in exam_columns:
+                connection.execute(
+                    text("ALTER TABLE exams ADD COLUMN passing_score DOUBLE PRECISION")
+                )
+                # Exámenes existentes: 60 % del puntaje total.
+                connection.execute(
+                    text(
+                        "UPDATE exams SET passing_score = ROUND(CAST(total_score * 0.6 AS NUMERIC), 2) "
+                        "WHERE passing_score IS NULL"
                     )
                 )
             if "proctoring_sensitivity" not in exam_columns:

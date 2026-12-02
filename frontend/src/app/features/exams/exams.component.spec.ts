@@ -141,4 +141,50 @@ describe('ExamsComponent (multi-banco)', () => {
     expect(component.form.get('title')?.value).toBe('Copia de Parcial');
     expect(component.cloningExamId).toBeNull();
   });
+
+  it('la nota de aprobación sigue al 60 % del total hasta que el docente la cambia', () => {
+    component.openCreateForm();
+    component.form.get('total_score')!.setValue(5);
+    expect(component.form.get('passing_score')!.value).toBe(3);
+
+    component.form.get('passing_score')!.setValue(3.5);
+    component.form.get('passing_score')!.markAsDirty();
+    component.form.get('total_score')!.setValue(10);
+    expect(component.form.get('passing_score')!.value).toBe(3.5);
+    expect(component.passingPercentageHint).toContain('35');
+  });
+
+  it('envía la nota de aprobación al crear el examen', () => {
+    fillCreateForm();
+    component.form.patchValue({ total_score: 5 });
+    component.form.patchValue({ passing_score: 3 });
+    component.saveExam();
+    const payload = api.createExam.calls.mostRecent().args[0] as Record<string, unknown>;
+    expect(payload['passing_score']).toBe(3);
+  });
+
+  it('no envía una nota de aprobación mayor que la calificación total', () => {
+    fillCreateForm();
+    component.form.patchValue({ total_score: 5, passing_score: 6 });
+    component.saveExam();
+    expect(api.createExam).not.toHaveBeenCalled();
+  });
+
+  it('al editar conserva la nota guardada y la deja editable aunque haya intentos', () => {
+    const exam = {
+      id: 'e1', title: 'Parcial', description: '', mode: 'real', status: 'draft',
+      total_score: 5, passing_score: 3.5, passing_percentage: 70, question_count: 3,
+      starts_at: new Date().toISOString(), closes_at: new Date(Date.now() + 86400_000).toISOString(),
+      random_selection: true, enforce_question_time: false, require_camera: false,
+      require_attempt_video: false, max_attempts: 1, attempt_policy: 'flexible',
+      proctoring_sensitivity: 0.4, attempt_cooldown_enabled: false, attempt_cooldown_seconds: 0,
+      question_bank_id: 'b1', bank_configs: [{ question_bank_id: 'b1', question_count: 3 }],
+      has_attempts: true,
+    } as Exam;
+    component.exams = [exam];
+    component.openEditForm(exam);
+    expect(component.form.get('passing_score')!.value).toBe(3.5);
+    expect(component.form.get('passing_score')!.enabled).toBeTrue();
+    expect(component.form.get('total_score')!.disabled).toBeTrue();
+  });
 });

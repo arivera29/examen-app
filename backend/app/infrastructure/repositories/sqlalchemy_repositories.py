@@ -150,6 +150,7 @@ def _exam_to_entity(model: ExamModel) -> Exam:
         max_attempts=model.max_attempts,
         attempt_policy=AttemptPolicy(model.attempt_policy),
         proctoring_sensitivity=model.proctoring_sensitivity,
+        passing_score=getattr(model, "passing_score", None),
         attempt_cooldown_enabled=model.attempt_cooldown_enabled,
         attempt_cooldown_seconds=model.attempt_cooldown_seconds,
         selected_question_ids=selected_ids,
@@ -487,6 +488,7 @@ class SQLAlchemyExamRepository(ExamRepository):
             max_attempts=exam.max_attempts,
             attempt_policy=exam.attempt_policy.value,
             proctoring_sensitivity=exam.proctoring_sensitivity,
+            passing_score=exam.passing_score,
             attempt_cooldown_enabled=exam.attempt_cooldown_enabled,
             attempt_cooldown_seconds=exam.attempt_cooldown_seconds,
             selected_question_ids=[str(i) for i in exam.selected_question_ids],
@@ -557,6 +559,7 @@ class SQLAlchemyExamRepository(ExamRepository):
         model.max_attempts = exam.max_attempts
         model.attempt_policy = exam.attempt_policy.value
         model.proctoring_sensitivity = exam.proctoring_sensitivity
+        model.passing_score = exam.passing_score
         model.attempt_cooldown_enabled = exam.attempt_cooldown_enabled
         model.attempt_cooldown_seconds = exam.attempt_cooldown_seconds
         model.selected_question_ids = [str(i) for i in exam.selected_question_ids]

@@ -16,6 +16,7 @@ from app.application.camera_policy import (
     attempt_uses_camera,
     invitation_requires_camera,
 )
+from app.application.exam_passing import InvalidPassingScoreError, resolve_passing_score
 from app.application.attempt_fraud import compute_attempt_fraud_score, resolve_final_attempt
 from app.application.proctoring_sensitivity import scale_fraud_confidence, should_flag_fraud
 from app.application.attempt_questions import (
@@ -613,6 +614,13 @@ def _resolve_exam_schedule(
     return starts_at, closes_at
 
 
+def _resolve_exam_passing_score(exam_data: dict, total_score: float) -> float:
+    try:
+        return resolve_passing_score(exam_data.get("passing_score"), total_score)
+    except InvalidPassingScoreError as error:
+        raise ValidationError(str(error)) from error
+
+
 def _resolve_attempt_cooldown_settings(exam_data: dict) -> tuple[bool, int]:
     enabled = bool(exam_data.get("attempt_cooldown_enabled", False))
     seconds = int(exam_data.get("attempt_cooldown_seconds", 0) or 0)
@@ -758,6 +766,7 @@ class CreateExamUseCase:
             max_attempts=exam_data.get("max_attempts", 1),
             attempt_policy=exam_data.get("attempt_policy", AttemptPolicy.FLEXIBLE),
             proctoring_sensitivity=exam_data.get("proctoring_sensitivity", 0.4),
+            passing_score=_resolve_exam_passing_score(exam_data, exam_data["total_score"]),
             attempt_cooldown_enabled=cooldown_enabled,
             attempt_cooldown_seconds=cooldown_seconds,
             selected_question_ids=[q.id for q in selected],
@@ -791,6 +800,9 @@ class UpdateExamUseCase:
         if has_attempts:
             exam.title = exam_data["title"]
             exam.description = exam_data.get("description", "")
+            # La nota de aprobación no recalifica intentos: solo cambia quién aprueba.
+            if exam_data.get("passing_score") is not None:
+                exam.passing_score = _resolve_exam_passing_score(exam_data, exam.total_score)
             return self._exam_repo.update(exam)
 
         bank_configs = _resolve_exam_bank_configs(
@@ -849,6 +861,7 @@ class UpdateExamUseCase:
         exam.max_attempts = exam_data.get("max_attempts", 1)
         exam.attempt_policy = exam_data.get("attempt_policy", AttemptPolicy.FLEXIBLE)
         exam.proctoring_sensitivity = exam_data.get("proctoring_sensitivity", exam.proctoring_sensitivity)
+        exam.passing_score = _resolve_exam_passing_score(exam_data, exam_data["total_score"])
         exam.attempt_cooldown_enabled = cooldown_enabled
         exam.attempt_cooldown_seconds = cooldown_seconds
         exam.selected_question_ids = selected_ids
@@ -918,6 +931,7 @@ class CloneExamUseCase:
             max_attempts=source.max_attempts,
             attempt_policy=source.attempt_policy,
             proctoring_sensitivity=source.proctoring_sensitivity,
+            passing_score=source.passing_score,
             attempt_cooldown_enabled=source.attempt_cooldown_enabled,
             attempt_cooldown_seconds=source.attempt_cooldown_seconds,
             status=ExamStatus.DRAFT,
@@ -2084,6 +2098,74 @@ class GetExamReportUseCase:
                 ),
             },
         }
+
+
+class GetExamAnalyticsUseCase:
+    """Estadísticas grupales del examen para el dashboard del docente."""
+
+    def __init__(
+        self,
+        exam_repo: ExamRepository,
+        attempt_repo: AttemptRepository,
+        invitation_repo: InvitationRepository,
+        answer_repo: AnswerRepository,
+        proctoring_repo: ProctoringRepository,
+        question_repo: QuestionRepository,
+    ):
+        self._exam_repo = exam_repo
+        self._attempt_repo = attempt_repo
+        self._invitation_repo = invitation_repo
+        self._answer_repo = answer_repo
+        self._proctoring_repo = proctoring_repo
+        self._question_repo = question_repo
+
+    def execute(self, owner_id: UUID, exam_id: UUID) -> dict:
+        from app.application.exam_analytics import build_exam_analytics
+
+        exam = self._exam_repo.get_by_id(exam_id)
+        if not exam or exam.owner_id != owner_id:
+            raise NotFoundError("Exam not found")
+
+        invitations = self._invitation_repo.list_by_exam(exam_id)
+        attempts = self._attempt_repo.list_by_exam(exam_id)
+
+        # Solo se analizan los intentos finales de cada invitado.
+        invitations_by_id = {invitation.id: invitation for invitation in invitations}
+        finished_by_email: dict[str, list[ExamAttempt]] = {}
+        for attempt in attempts:
+            invitation = invitations_by_id.get(attempt.invitation_id)
+            if invitation and is_finished_attempt(attempt):
+                finished_by_email.setdefault(invitation.invitee_email.lower(), []).append(attempt)
+        final_attempts = [
+            final
+            for final in (resolve_final_attempt(items) for items in finished_by_email.values())
+            if final
+        ]
+
+        answers_by_attempt = {
+            attempt.id: self._answer_repo.get_by_attempt(attempt.id) for attempt in final_attempts
+        }
+        events_by_attempt = {
+            attempt.id: self._proctoring_repo.list_by_attempt(attempt.id) for attempt in final_attempts
+        }
+        question_ids: set[UUID] = set()
+        for attempt in final_attempts:
+            question_ids.update(
+                config.question_id for config in resolve_attempt_question_configs(exam, attempt)
+            )
+        questions_by_id = {
+            question.id: question
+            for question in self._question_repo.list_by_ids(list(question_ids))
+        }
+
+        return build_exam_analytics(
+            exam,
+            invitations,
+            attempts,
+            answers_by_attempt,
+            events_by_attempt,
+            questions_by_id,
+        )
 
 
 class ExportExamReportUseCase:

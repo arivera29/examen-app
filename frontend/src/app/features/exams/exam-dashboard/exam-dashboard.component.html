@@ -1,0 +1,544 @@
+<a mat-button routerLink="/dashboard/exams">← Volver</a>
+
+<ng-template #segmentedBar let-segments let-unit="unit" let-name="name">
+  <div class="segmented-bar" role="img" [attr.aria-label]="name">
+    @for (segment of segments; track segment.key) {
+      @if (segment.value > 0) {
+        <div
+          class="segment"
+          tabindex="0"
+          [style.flex-grow]="segment.value"
+          [style.background]="'var(' + segment.colorVar + ')'"
+          [class.ink-dark]="segment.colorVar === '--viz-warning' || segment.colorVar === '--viz-unanswered'"
+          [attr.aria-label]="segment.label + ': ' + segment.value + ' (' + formatPercent(segment.share) + ')'"
+          (mouseenter)="showTooltip($event, name, segmentTooltipRows(segment, unit))"
+          (mousemove)="moveTooltip($event)"
+          (mouseleave)="hideTooltip()"
+          (focus)="showTooltip($event, name, segmentTooltipRows(segment, unit))"
+          (blur)="hideTooltip()"
+        >
+          @if (segment.share >= inlineLabelMinShare) {
+            <span class="segment-label">{{ formatPercent(segment.share) }}</span>
+          }
+        </div>
+      }
+    }
+  </div>
+  <ul class="legend">
+    @for (segment of segments; track segment.key) {
+      <li>
+        <span class="swatch" [style.background]="'var(' + segment.colorVar + ')'"></span>
+        @if (segment.icon) {
+          <mat-icon class="legend-icon tone-{{ segment.key }}" inline>{{ segment.icon }}</mat-icon>
+        }
+        <span class="legend-label">{{ segment.label }}</span>
+        <strong>{{ segment.value }}</strong>
+        <span class="muted">({{ formatPercent(segment.share) }})</span>
+      </li>
+    }
+  </ul>
+</ng-template>
+
+<div class="viz-root" [class.refetching]="loading && data">
+  <div class="dashboard-header">
+    <div>
+      <h1>Estadísticas: {{ data?.exam_title ?? '…' }}</h1>
+      @if (data) {
+        <p class="subtitle">
+          Resultados grupales a partir del intento final de cada invitado ·
+          {{ data.question_count }} preguntas · {{ data.total_score }} pts
+        </p>
+      }
+    </div>
+    <div class="header-actions">
+      <a mat-stroked-button [routerLink]="['/dashboard/exams', examId, 'report']">
+        <mat-icon>table_view</mat-icon> Informe detallado
+      </a>
+      <button mat-stroked-button type="button" (click)="load()" [disabled]="loading">
+        <mat-icon>refresh</mat-icon> Actualizar
+      </button>
+    </div>
+  </div>
+
+  @if (data) {
+    <div class="passing-info">
+      <mat-icon class="passing-icon">flag</mat-icon>
+      <span>
+        Nota para aprobar: <strong>{{ data.passing_score | number: '1.0-2' }}</strong> de
+        {{ data.total_score }} pts ({{ formatPercent(passPercentage, 1) }}). Todas las gráficas usan
+        esta nota.
+      </span>
+      <a
+        mat-button
+        [routerLink]="['/dashboard/exams']"
+        [queryParams]="{ edit: examId }"
+      >
+        <mat-icon>edit</mat-icon> Cambiar en la configuración del examen
+      </a>
+    </div>
+  }
+
+  @if (!data && loading) {
+    <p class="empty">Cargando estadísticas…</p>
+  } @else if (data) {
+    <!-- Indicadores principales -->
+    <section class="kpi-grid" aria-label="Indicadores principales">
+      <div class="kpi">
+        <span class="kpi-label">Participación</span>
+        <span class="kpi-value">{{ formatPercent(data.summary.participation_rate) }}</span>
+        <span class="kpi-detail">{{ data.summary.finished }} de {{ data.summary.invited }} finalizaron</span>
+      </div>
+      <div class="kpi">
+        <span class="kpi-label">Promedio del grupo</span>
+        <span class="kpi-value">{{ formatPercent(data.summary.average_percentage, 1) }}</span>
+        <span class="kpi-detail">
+          @if (data.summary.average_score !== null) {
+            {{ data.summary.average_score | number: '1.0-2' }} de {{ data.total_score }} pts
+          } @else {
+            Sin resultados aún
+          }
+        </span>
+      </div>
+      <div class="kpi">
+        <span class="kpi-label">Mediana</span>
+        <span class="kpi-value">{{ formatPercent(data.summary.median_percentage, 1) }}</span>
+        <span class="kpi-detail">
+          Desv. estándar {{ formatPercent(data.summary.std_dev_percentage, 1) }}
+        </span>
+      </div>
+      <div class="kpi">
+        <span class="kpi-label">Aprobación</span>
+        <span class="kpi-value">{{ formatPercent(data.summary.pass_rate) }}</span>
+        <span class="kpi-detail">
+          {{ data.summary.pass_count }} aprobados · {{ data.summary.fail_count }} reprobados
+        </span>
+      </div>
+      <div class="kpi">
+        <span class="kpi-label">Rango de notas</span>
+        <span class="kpi-value compact">
+          {{ formatPercent(data.summary.lowest_percentage) }} – {{ formatPercent(data.summary.highest_percentage) }}
+        </span>
+        <span class="kpi-detail">Nota más baja y más alta</span>
+      </div>
+      <div class="kpi">
+        <span class="kpi-label">Tiempo promedio</span>
+        <span class="kpi-value">{{ formatDuration(data.summary.average_duration_seconds) }}</span>
+        <span class="kpi-detail">Desde el inicio hasta el envío</span>
+      </div>
+    </section>
+
+    @if (!hasResults) {
+      <mat-card class="chart-card">
+        <p class="empty">
+          Todavía ningún invitado ha finalizado el examen. Las gráficas aparecerán cuando haya
+          intentos finalizados.
+        </p>
+        <h2>Participación</h2>
+        <ng-container
+          *ngTemplateOutlet="segmentedBar; context: { $implicit: participationSegments, unit: ' invitados', name: 'Participación' }"
+        ></ng-container>
+      </mat-card>
+    } @else {
+      <div class="chart-grid two">
+        <mat-card class="chart-card">
+          <h2>Respuestas correctas vs. incorrectas</h2>
+          <p class="chart-subtitle">
+            Todas las preguntas presentadas por el grupo ({{ data.answer_breakdown.correct + data.answer_breakdown.incorrect + data.answer_breakdown.unanswered + data.answer_breakdown.pending }} respuestas)
+          </p>
+          <ng-container
+            *ngTemplateOutlet="segmentedBar; context: { $implicit: answerSegments, unit: ' respuestas', name: 'Respuestas del grupo' }"
+          ></ng-container>
+        </mat-card>
+
+        <mat-card class="chart-card">
+          <h2>Participación</h2>
+          <p class="chart-subtitle">Estado de los {{ data.summary.invited }} invitados</p>
+          <ng-container
+            *ngTemplateOutlet="segmentedBar; context: { $implicit: participationSegments, unit: ' invitados', name: 'Participación' }"
+          ></ng-container>
+        </mat-card>
+      </div>
+
+      <div class="chart-grid two">
+        <!-- Distribución de calificaciones -->
+        <mat-card class="chart-card">
+          <div class="chart-title-row">
+            <div>
+              <h2>Distribución de calificaciones</h2>
+              <p class="chart-subtitle">Número de estudiantes por rango de nota (%)</p>
+            </div>
+            <button mat-button type="button" (click)="showDistributionTable = !showDistributionTable">
+              <mat-icon>{{ showDistributionTable ? 'bar_chart' : 'table_rows' }}</mat-icon>
+              {{ showDistributionTable ? 'Ver gráfica' : 'Ver tabla' }}
+            </button>
+          </div>
+
+          @if (showDistributionTable) {
+            <table class="data-table">
+              <thead>
+                <tr><th>Rango</th><th class="num">Estudiantes</th></tr>
+              </thead>
+              <tbody>
+                @for (bucket of data.score_distribution; track bucket.label) {
+                  <tr><td>{{ bucket.label }} %</td><td class="num">{{ bucket.count }}</td></tr>
+                }
+              </tbody>
+            </table>
+          } @else {
+            <div class="column-chart">
+              <div class="y-axis" aria-hidden="true">
+                @for (tick of distributionTicks; track tick) {
+                  <span class="y-tick" [style.bottom.%]="(tick / distributionMax) * 100">{{ tick }}</span>
+                }
+              </div>
+              <div class="plot">
+                @for (tick of distributionTicks; track tick) {
+                  <div class="gridline" [style.bottom.%]="(tick / distributionMax) * 100"></div>
+                }
+                <div
+                  class="threshold-line vertical"
+                  [style.left.%]="passPercentage"
+                  [attr.aria-label]="'Umbral de aprobación ' + passPercentage + ' %'"
+                >
+                  <span class="threshold-label">Aprobación {{ formatPercent(passPercentage, 1) }}</span>
+                </div>
+                <div class="columns">
+                  @for (bucket of data.score_distribution; track bucket.label) {
+                    <div
+                      class="column-slot"
+                      tabindex="0"
+                      [attr.aria-label]="bucket.label + ' %: ' + bucket.count + ' estudiantes'"
+                      (mouseenter)="showTooltip($event, bucket.label + ' %', [{ label: 'Estudiantes', value: '' + bucket.count, colorVar: '--viz-series-1' }])"
+                      (mousemove)="moveTooltip($event)"
+                      (mouseleave)="hideTooltip()"
+                      (focus)="showTooltip($event, bucket.label + ' %', [{ label: 'Estudiantes', value: '' + bucket.count, colorVar: '--viz-series-1' }])"
+                      (blur)="hideTooltip()"
+                    >
+                      @if (bucket.count > 0) {
+                        <div class="column" [style.height.%]="columnHeight(bucket.count)">
+                          <span class="cap-label">{{ bucket.count }}</span>
+                        </div>
+                      }
+                    </div>
+                  }
+                </div>
+              </div>
+              <div class="x-axis" aria-hidden="true">
+                @for (bucket of data.score_distribution; track bucket.label) {
+                  <span>{{ bucket.min }}</span>
+                }
+                <span class="x-end">100</span>
+              </div>
+            </div>
+          }
+        </mat-card>
+
+        <!-- Integridad -->
+        <mat-card class="chart-card">
+          <h2>Riesgo de fraude del grupo</h2>
+          <p class="chart-subtitle">
+            Intentos finales según su puntaje de integridad ·
+            {{ data.integrity.events_total }} alertas registradas
+          </p>
+          <ng-container
+            *ngTemplateOutlet="segmentedBar; context: { $implicit: integritySegments, unit: ' estudiantes', name: 'Riesgo de fraude' }"
+          ></ng-container>
+          <p class="muted note">
+            Bajo: menos de {{ data.integrity.medium_threshold * 100 }} % · Medio: hasta
+            {{ data.integrity.high_threshold * 100 }} % · Alto: más de
+            {{ data.integrity.high_threshold * 100 }} %.
+          </p>
+        </mat-card>
+      </div>
+
+      <!-- Temáticas -->
+      <mat-card class="chart-card">
+        <div class="chart-title-row">
+          <div>
+            <h2>Calificación por temática</h2>
+            <p class="chart-subtitle">
+              Porcentaje de los puntos posibles que obtuvo el grupo en cada temática (de menor a mayor)
+            </p>
+          </div>
+          <button mat-button type="button" (click)="showTopicsTable = !showTopicsTable">
+            <mat-icon>{{ showTopicsTable ? 'bar_chart' : 'table_rows' }}</mat-icon>
+            {{ showTopicsTable ? 'Ver gráfica' : 'Ver tabla' }}
+          </button>
+        </div>
+
+        @if (showTopicsTable) {
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Temática</th>
+                <th class="num">Preguntas</th>
+                <th class="num">Correctas</th>
+                <th class="num">Incorrectas</th>
+                <th class="num">Sin responder</th>
+                <th class="num">Puntos</th>
+                <th class="num">Calificación</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (topic of data.topics; track topic.topic_name) {
+                <tr>
+                  <td>{{ topic.topic_name }}</td>
+                  <td class="num">{{ topic.question_count }}</td>
+                  <td class="num">{{ topic.correct }}</td>
+                  <td class="num">{{ topic.incorrect }}</td>
+                  <td class="num">{{ topic.unanswered }}</td>
+                  <td class="num">{{ topic.points_earned | number: '1.0-2' }} / {{ topic.points_possible | number: '1.0-2' }}</td>
+                  <td class="num">{{ formatPercent(topic.score_rate, 1) }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        } @else {
+          <div class="hbar-chart">
+            @for (topic of data.topics; track topic.topic_name) {
+              <div
+                class="hbar-row"
+                tabindex="0"
+                [attr.aria-label]="topic.topic_name + ': ' + formatPercent(topic.score_rate, 1)"
+                (mouseenter)="showTooltip($event, topic.topic_name, [{ label: 'Calificación', value: formatPercent(topic.score_rate, 1), colorVar: '--viz-series-1' }, { label: 'Preguntas', value: '' + topic.question_count }, { label: 'Correctas / presentadas', value: topic.correct + ' / ' + topic.presented }])"
+                (mousemove)="moveTooltip($event)"
+                (mouseleave)="hideTooltip()"
+                (focus)="showTooltip($event, topic.topic_name, [{ label: 'Calificación', value: formatPercent(topic.score_rate, 1), colorVar: '--viz-series-1' }, { label: 'Preguntas', value: '' + topic.question_count }, { label: 'Correctas / presentadas', value: topic.correct + ' / ' + topic.presented }])"
+                (blur)="hideTooltip()"
+              >
+                <span class="hbar-label">
+                  {{ topic.topic_name }}
+                  @if (isBelowThreshold(topic.score_rate)) {
+                    <span class="status-chip tone-warning">
+                      <mat-icon inline>error</mat-icon> Bajo el umbral
+                    </span>
+                  }
+                </span>
+                <div class="hbar-track">
+                  <div class="threshold-line vertical subtle" [style.left.%]="passPercentage"></div>
+                  <div class="hbar" [style.width.%]="topic.score_rate"></div>
+                  <span class="tip-label" [style.left.%]="topic.score_rate">
+                    {{ formatPercent(topic.score_rate) }}
+                  </span>
+                </div>
+              </div>
+            }
+            <div class="hbar-axis" aria-hidden="true">
+              <span class="hbar-label"></span>
+              <div class="hbar-axis-ticks">
+                @for (tick of [0, 25, 50, 75, 100]; track tick) {
+                  <span [style.left.%]="tick">{{ tick }} %</span>
+                }
+              </div>
+            </div>
+          </div>
+          <p class="muted note">La línea vertical marca la nota de aprobación ({{ formatPercent(passPercentage, 1) }}).</p>
+        }
+      </mat-card>
+
+      <!-- Preguntas -->
+      <mat-card class="chart-card">
+        <div class="chart-title-row">
+          <div>
+            <h2>Análisis por pregunta</h2>
+            <p class="chart-subtitle">
+              Ordenadas de menor a mayor acierto. Haz clic en una pregunta para ver qué opciones eligió
+              el grupo.
+            </p>
+          </div>
+        </div>
+        <ul class="legend legend-top">
+          <li><span class="swatch" style="background: var(--viz-correct)"></span> Correctas</li>
+          <li><span class="swatch" style="background: var(--viz-incorrect)"></span> Incorrectas</li>
+          <li><span class="swatch" style="background: var(--viz-unanswered)"></span> Sin responder</li>
+          @if (data.answer_breakdown.pending > 0) {
+            <li><span class="swatch" style="background: var(--viz-pending)"></span> Sin calificar</li>
+          }
+        </ul>
+
+        <div class="question-list">
+          @for (question of visibleQuestions; track question.question_id; let i = $index) {
+            <div class="question-row" [class.expanded]="expandedQuestionId === question.question_id">
+              <button
+                type="button"
+                class="question-head"
+                [attr.aria-expanded]="expandedQuestionId === question.question_id"
+                (click)="toggleQuestion(question.question_id)"
+              >
+                <span class="question-index">{{ i + 1 }}</span>
+                <span class="question-text" [title]="question.text">
+                  {{ question.text }}
+                  <span class="question-meta">
+                    {{ question.topic_name }} · {{ questionTypeLabel(question.question_type) }} ·
+                    {{ question.presented }} veces presentada
+                  </span>
+                </span>
+                <span
+                  class="stacked-bar"
+                  (mouseenter)="showTooltip($event, 'Pregunta ' + (i + 1), countsTooltipRows(question))"
+                  (mousemove)="moveTooltip($event)"
+                  (mouseleave)="hideTooltip()"
+                >
+                  @for (segment of questionSegments(question); track segment.key) {
+                    <span
+                      class="segment"
+                      [style.flex-grow]="segment.value"
+                      [style.background]="'var(' + segment.colorVar + ')'"
+                    ></span>
+                  }
+                </span>
+                <span class="question-rate">
+                  <strong>{{ formatPercent(question.correct_rate) }}</strong>
+                  <span class="muted">acierto</span>
+                </span>
+                @let level = discriminationLevel(question.discrimination);
+                <span class="status-chip tone-{{ level.tone }}" [matTooltip]="level.hint">
+                  <mat-icon inline>{{ level.icon }}</mat-icon>
+                  Discriminación {{ level.label }}
+                  @if (question.discrimination !== null) {
+                    ({{ question.discrimination | number: '1.2-2' }})
+                  }
+                </span>
+                <mat-icon class="expand-icon">
+                  {{ expandedQuestionId === question.question_id ? 'expand_less' : 'expand_more' }}
+                </mat-icon>
+              </button>
+
+              @if (expandedQuestionId === question.question_id) {
+                <div class="question-detail">
+                  <p class="detail-counts">
+                    {{ question.correct }} correctas · {{ question.incorrect }} incorrectas ·
+                    {{ question.unanswered }} sin responder
+                    @if (question.pending) {
+                      · {{ question.pending }} sin calificar
+                    }
+                  </p>
+                  @if (question.options.length) {
+                    <h3>Opciones elegidas</h3>
+                    <div class="option-list">
+                      @for (option of question.options; track option.option_id) {
+                        <div class="option-row">
+                          <span class="option-text">
+                            @if (option.is_correct) {
+                              <mat-icon inline class="correct-icon" aria-label="Respuesta correcta">check_circle</mat-icon>
+                            }
+                            {{ option.text }}
+                          </span>
+                          <span class="option-track">
+                            <span
+                              class="option-bar"
+                              [style.width.%]="optionShare(question, option.count)"
+                              [style.background]="option.is_correct ? 'var(--viz-correct)' : 'var(--viz-incorrect)'"
+                            ></span>
+                          </span>
+                          <span class="option-count">
+                            {{ option.count }} ({{ formatPercent(optionShare(question, option.count)) }})
+                          </span>
+                        </div>
+                      }
+                    </div>
+                    <p class="muted note">
+                      Un distractor elegido por muchos estudiantes suele señalar un error conceptual común.
+                    </p>
+                  } @else {
+                    <p class="muted">Pregunta abierta: no hay opciones para analizar.</p>
+                  }
+                </div>
+              }
+            </div>
+          }
+        </div>
+
+        @if (hiddenQuestionsCount > 0) {
+          <button mat-button type="button" (click)="showAllQuestions = !showAllQuestions">
+            {{ showAllQuestions ? 'Ver solo las 10 con menor acierto' : 'Ver las ' + hiddenQuestionsCount + ' preguntas restantes' }}
+          </button>
+        }
+      </mat-card>
+
+      <!-- Ranking -->
+      <mat-card class="chart-card">
+        <h2>Ranking del grupo</h2>
+        <p class="chart-subtitle">
+          Ordenado por nota; los empates comparten posición y se listan primero quienes terminaron antes.
+        </p>
+        <div class="table-scroll">
+          <table class="data-table ranking-table">
+            <thead>
+              <tr>
+                <th class="num">#</th>
+                <th>Estudiante</th>
+                <th>Nota</th>
+                <th class="num">Correctas</th>
+                <th class="num">Incorrectas</th>
+                <th class="num">Sin resp.</th>
+                <th class="num">Tiempo</th>
+                <th>Resultado</th>
+                <th>Riesgo fraude</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (row of data.ranking; track rankingTrack(row)) {
+                <tr>
+                  <td class="num position">
+                    @if (row.position <= 3) {
+                      <mat-icon inline class="medal" [attr.aria-label]="'Puesto ' + row.position">emoji_events</mat-icon>
+                    }
+                    {{ row.position }}
+                  </td>
+                  <td>
+                    <div class="student-name">{{ row.invitee_full_name || '—' }}</div>
+                    <div class="muted small">{{ row.invitee_email }}</div>
+                  </td>
+                  <td class="score-cell">
+                    <span class="mini-track">
+                      <span class="mini-bar" [style.width.%]="row.percentage"></span>
+                      <span class="mini-threshold" [style.left.%]="passPercentage"></span>
+                    </span>
+                    <span class="score-text">
+                      <strong>{{ formatPercent(row.percentage, 1) }}</strong>
+                      <span class="muted small">{{ row.score | number: '1.0-2' }} pts</span>
+                    </span>
+                  </td>
+                  <td class="num">{{ row.correct }}</td>
+                  <td class="num">{{ row.incorrect }}</td>
+                  <td class="num">{{ row.unanswered }}</td>
+                  <td class="num">{{ formatDuration(row.duration_seconds) }}</td>
+                  <td>
+                    @if (row.passed) {
+                      <span class="status-chip tone-good"><mat-icon inline>check_circle</mat-icon> Aprobó</span>
+                    } @else {
+                      <span class="status-chip tone-critical"><mat-icon inline>cancel</mat-icon> Reprobó</span>
+                    }
+                  </td>
+                  <td>
+                    @let fraud = fraudLevel(row.fraud_score);
+                    <span class="status-chip tone-{{ fraud.tone }}">
+                      <mat-icon inline>{{ fraud.icon }}</mat-icon>
+                      {{ fraud.label }} ({{ formatPercent(row.fraud_score * 100) }})
+                    </span>
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      </mat-card>
+    }
+  }
+
+  @if (tooltip) {
+    <div class="chart-tooltip" role="tooltip" [style.left.px]="tooltip.x" [style.top.px]="tooltip.y">
+      <div class="tooltip-title">{{ tooltip.title }}</div>
+      @for (row of tooltip.rows; track row.label) {
+        <div class="tooltip-row">
+          @if (row.colorVar) {
+            <span class="line-key" [style.background]="'var(' + row.colorVar + ')'"></span>
+          }
+          <strong>{{ row.value }}</strong>
+          <span class="muted">{{ row.label }}</span>
+        </div>
+      }
+    </div>
+  }
+</div>

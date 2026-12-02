@@ -1,6 +1,8 @@
 import { Component, inject, OnInit } from '@angular/core';
+import { DecimalPipe } from '@angular/common';
 import { FormArray, FormBuilder, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
-import { RouterLink } from '@angular/router';
+import { ActivatedRoute, RouterLink } from '@angular/router';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { MatCardModule } from '@angular/material/card';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
@@ -20,6 +22,7 @@ import { DeleteExamDialogComponent } from './delete-exam-dialog.component';
   selector: 'app-exams',
   standalone: true,
   imports: [
+    DecimalPipe,
     RouterLink,
     ReactiveFormsModule,
     MatCardModule,
@@ -42,6 +45,9 @@ export class ExamsComponent implements OnInit {
   private readonly fb = inject(FormBuilder);
   private readonly snackBar = inject(MatSnackBar);
   private readonly dialog = inject(MatDialog);
+  private readonly route = inject(ActivatedRoute);
+  /** Examen a abrir en edición al cargar (?edit=<id>, p. ej. desde el dashboard). */
+  private pendingEditExamId: string | null = null;
 
   exams: Exam[] = [];
   banks: QuestionBank[] = [];
@@ -55,6 +61,8 @@ export class ExamsComponent implements OnInit {
     bank_configs: this.fb.array<FormGroup>([]),
     mode: ['simulation', Validators.required],
     total_score: [100, [Validators.required, Validators.min(1)]],
+    // Nota mínima para aprobar, en puntos. Se valida contra total_score en saveExam.
+    passing_score: [60 as number | null, [Validators.required, Validators.min(0.01)]],
     starts_at: [this.defaultStartsAtLocal(), Validators.required],
     closes_at: [this.defaultClosesAtLocal(), Validators.required],
     random_selection: [true],
@@ -71,6 +79,33 @@ export class ExamsComponent implements OnInit {
     // con cooldown desactivado el backend guarda 0 y min(1) bloqueaba el form en silencio.
     attempt_cooldown_seconds: [60],
   });
+
+  /**
+   * Al crear, mientras el docente no cambie la nota de aprobación, sigue al 60 % del total.
+   * Al editar nunca se recalcula: disable() también emite valueChanges y pisaría la nota guardada.
+   */
+  private readonly syncDefaultPassingScore = this.form
+    .get('total_score')!
+    .valueChanges.pipe(takeUntilDestroyed())
+    .subscribe((total) => {
+      const passing = this.form.get('passing_score')!;
+      if (!this.isEditing && !passing.dirty && Number(total) > 0) {
+        passing.setValue(this.defaultPassingScore(Number(total)), { emitEvent: false });
+      }
+    });
+
+  defaultPassingScore(total: number): number {
+    return Math.round(total * 0.6 * 100) / 100;
+  }
+
+  /** Porcentaje que representa la nota de aprobación sobre el puntaje total. */
+  get passingPercentageHint(): string | null {
+    const total = Number(this.form.get('total_score')?.value);
+    const passing = Number(this.form.get('passing_score')?.value);
+    if (!(total > 0) || !(passing > 0)) return null;
+    const pct = (passing / total) * 100;
+    return `${pct.toLocaleString('es-CO', { maximumFractionDigits: 1 })} % del puntaje total`;
+  }
 
   get bankConfigs(): FormArray<FormGroup> {
     return this.form.get('bank_configs') as FormArray<FormGroup>;
@@ -202,6 +237,7 @@ export class ExamsComponent implements OnInit {
   }
 
   ngOnInit(): void {
+    this.pendingEditExamId = this.route.snapshot.queryParamMap.get('edit');
     this.loadData();
   }
 
@@ -218,7 +254,14 @@ export class ExamsComponent implements OnInit {
   }
 
   loadData(): void {
-    this.api.getExams().subscribe((e) => (this.exams = e));
+    this.api.getExams().subscribe((e) => {
+      this.exams = e;
+      if (this.pendingEditExamId) {
+        const exam = e.find((item) => item.id === this.pendingEditExamId);
+        this.pendingEditExamId = null;
+        if (exam) this.openEditForm(exam);
+      }
+    });
     this.api.getQuestionBanks().subscribe((b) => (this.banks = b));
   }
 
@@ -229,6 +272,7 @@ export class ExamsComponent implements OnInit {
       description: '',
       mode: 'simulation',
       total_score: 100,
+      passing_score: 60,
       starts_at: this.defaultStartsAtLocal(),
       closes_at: this.defaultClosesAtLocal(),
       random_selection: true,
@@ -252,6 +296,8 @@ export class ExamsComponent implements OnInit {
       },
     ]);
     this.form.enable();
+    // Pristine: la nota de aprobación sigue al 60 % del total hasta que el docente la cambie.
+    this.form.get('passing_score')?.markAsPristine();
     this.showForm = true;
   }
 
@@ -267,6 +313,7 @@ export class ExamsComponent implements OnInit {
       description: exam.description,
       mode: exam.mode,
       total_score: exam.total_score,
+      passing_score: exam.passing_score ?? this.defaultPassingScore(exam.total_score),
       starts_at: this.toDatetimeLocal(exam.starts_at || exam.closes_at),
       closes_at: this.toDatetimeLocal(exam.closes_at),
       random_selection: exam.random_selection,
@@ -299,9 +346,12 @@ export class ExamsComponent implements OnInit {
       this.form.get('proctoring_sensitivity')?.disable();
       this.form.get('attempt_cooldown_enabled')?.disable();
       this.form.get('attempt_cooldown_seconds')?.disable();
+      // La nota de aprobación sigue editable: no recalifica intentos, solo define quién aprueba.
     } else {
       this.form.enable();
     }
+    // Dirty: al editar se respeta la nota guardada aunque cambie el puntaje total.
+    this.form.get('passing_score')?.markAsDirty();
     this.showForm = true;
   }
 
@@ -362,6 +412,17 @@ export class ExamsComponent implements OnInit {
       });
       return;
     }
+    const totalScore = Number(raw.total_score);
+    const passingScore = Number(raw.passing_score);
+    if (!(passingScore > 0) || passingScore > totalScore) {
+      this.form.get('passing_score')?.markAsTouched();
+      this.snackBar.open(
+        'La nota de aprobación debe ser mayor que 0 y no superar la calificación total',
+        'Cerrar',
+        { duration: 4000 },
+      );
+      return;
+    }
     if (Boolean(raw.attempt_cooldown_enabled) && Number(raw.max_attempts) < 2) {
       this.snackBar.open('La espera entre intentos requiere al menos 2 intentos', 'Cerrar', {
         duration: 4000,
@@ -381,7 +442,8 @@ export class ExamsComponent implements OnInit {
       question_bank_id: bankConfigs[0].question_bank_id,
       bank_configs: bankConfigs,
       mode: String(raw.mode ?? 'simulation'),
-      total_score: Number(raw.total_score),
+      total_score: totalScore,
+      passing_score: passingScore,
       question_count: bankConfigs.reduce((sum, c) => sum + c.question_count, 0),
       starts_at: startsAt.toISOString(),
       closes_at: closesAt.toISOString(),

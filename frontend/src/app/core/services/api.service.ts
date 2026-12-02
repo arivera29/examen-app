@@ -5,6 +5,7 @@ import { environment } from '../../../environments/environment';
 import {
   AttemptAnswersReport,
   Exam,
+  ExamAnalytics,
   ExamReport,
   ExamSession,
   Invitation,
@@ -205,6 +206,10 @@ export class ApiService {
       `${this.baseUrl}/exams/${examId}/invitations/${invitationId}/resend`,
       {}
     );
+  }
+
+  getExamAnalytics(examId: string): Observable<ExamAnalytics> {
+    return this.http.get<ExamAnalytics>(`${this.baseUrl}/exams/${examId}/analytics`);
   }
 
   getExamReport(examId: string): Observable<ExamReport> {

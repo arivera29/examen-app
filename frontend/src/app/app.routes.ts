@@ -9,6 +9,7 @@ import { BankDetailComponent } from './features/question-banks/bank-detail/bank-
 import { ExamsComponent } from './features/exams/exams.component';
 import { ExamInviteComponent } from './features/exams/exam-invite/exam-invite.component';
 import { ExamReportComponent } from './features/exams/exam-report/exam-report.component';
+import { ExamDashboardComponent } from './features/exams/exam-dashboard/exam-dashboard.component';
 import { MfaSetupComponent } from './features/auth/mfa-setup/mfa-setup.component';
 import { TopicsComponent } from './features/topics/topics.component';
 import { ExamTakeComponent } from './features/exam-take/exam-take.component';
@@ -30,6 +31,7 @@ export const routes: Routes = [
       { path: 'exams', component: ExamsComponent },
       { path: 'exams/:id/invite', component: ExamInviteComponent },
       { path: 'exams/:id/report', component: ExamReportComponent },
+      { path: 'exams/:id/dashboard', component: ExamDashboardComponent },
       {
         path: 'whiteboards',
         loadComponent: () =>

@@ -20,6 +20,7 @@ from app.application.camera_policy import (
     attempt_uses_camera,
     invitation_requires_camera,
 )
+from app.application.exam_passing import get_passing_percentage, get_passing_score
 from app.application.attempt_questions import get_exam_bank_configs, load_exam_bank_questions
 from app.application.attempt_decision import (
     compute_decision_seconds_remaining,
@@ -61,6 +62,7 @@ from app.application.use_cases import (
     FinishExamEarlyUseCase,
     PrepareNextAttemptUseCase,
     GetAttemptAnswersReportUseCase,
+    GetExamAnalyticsUseCase,
     GetExamReportUseCase,
     InviteToExamUseCase,
     ListExamInvitationsUseCase,
@@ -881,6 +883,28 @@ def get_exam_report(
         _handle_domain_error(e)
 
 
+@router.get("/exams/{exam_id}/analytics")
+def get_exam_analytics(
+    exam_id: UUID,
+    user_id: UUID = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Estadísticas grupales del examen (dashboard del docente)."""
+    _finalize_expired_attempts_for_owner(db, exam_id, user_id)
+    use_case = GetExamAnalyticsUseCase(
+        SQLAlchemyExamRepository(db),
+        SQLAlchemyAttemptRepository(db),
+        SQLAlchemyInvitationRepository(db),
+        SQLAlchemyAnswerRepository(db),
+        SQLAlchemyProctoringRepository(db),
+        SQLAlchemyQuestionRepository(db),
+    )
+    try:
+        return use_case.execute(user_id, exam_id)
+    except DomainError as e:
+        _handle_domain_error(e)
+
+
 @router.get("/exams/{exam_id}/report/export")
 def export_exam_report(
     exam_id: UUID,
@@ -1526,6 +1550,8 @@ def _exam_to_response(exam, attempt_repo: SQLAlchemyAttemptRepository | None = N
         mode=exam.mode,
         status=exam.status.value,
         total_score=exam.total_score,
+        passing_score=get_passing_score(exam),
+        passing_percentage=get_passing_percentage(exam),
         question_count=exam.question_count,
         closes_at=exam.closes_at,
         random_selection=exam.random_selection,

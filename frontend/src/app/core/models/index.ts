@@ -71,6 +71,10 @@ export interface Exam {
   mode: 'simulation' | 'real';
   status: string;
   total_score: number;
+  /** Nota mínima para aprobar, en puntos (escala de total_score). */
+  passing_score: number;
+  /** passing_score expresado como % del puntaje total. */
+  passing_percentage: number;
   question_count: number;
   closes_at: string;
   starts_at: string;
@@ -244,4 +248,116 @@ export interface UpdateWhiteboardPayload {
   background_color?: string;
   content?: Record<string, unknown>[];
   thumbnail?: string | null;
+}
+
+/** Estadísticas grupales del examen (dashboard del docente). */
+export interface ExamAnalytics {
+  exam_id: string;
+  exam_title: string;
+  total_score: number;
+  question_count: number;
+  passing_score: number;
+  pass_percentage: number;
+  generated_at: string;
+  summary: ExamAnalyticsSummary;
+  answer_breakdown: ExamAnswerBreakdown;
+  score_distribution: ExamScoreBucket[];
+  topics: ExamTopicStat[];
+  questions: ExamQuestionStat[];
+  ranking: ExamRankingRow[];
+  integrity: ExamIntegrityStat;
+}
+
+export interface ExamAnalyticsSummary {
+  invited: number;
+  started: number;
+  finished: number;
+  in_progress: number;
+  not_started: number;
+  participation_rate: number;
+  average_score: number | null;
+  average_percentage: number | null;
+  median_percentage: number | null;
+  std_dev_percentage: number | null;
+  highest_percentage: number | null;
+  lowest_percentage: number | null;
+  pass_count: number;
+  fail_count: number;
+  pass_rate: number;
+  average_duration_seconds: number | null;
+}
+
+export interface ExamAnswerBreakdown {
+  correct: number;
+  incorrect: number;
+  unanswered: number;
+  pending: number;
+}
+
+export interface ExamScoreBucket {
+  label: string;
+  min: number;
+  max: number;
+  count: number;
+}
+
+export interface ExamAnswerCounts {
+  presented: number;
+  correct: number;
+  incorrect: number;
+  unanswered: number;
+  pending: number;
+  correct_rate: number;
+}
+
+export interface ExamTopicStat extends ExamAnswerCounts {
+  topic_id: string | null;
+  topic_name: string;
+  question_count: number;
+  points_earned: number;
+  points_possible: number;
+  score_rate: number;
+}
+
+export interface ExamQuestionOptionStat {
+  option_id: string;
+  text: string;
+  is_correct: boolean;
+  count: number;
+}
+
+export interface ExamQuestionStat extends ExamAnswerCounts {
+  question_id: string;
+  text: string;
+  question_type: string | null;
+  topic_name: string;
+  discrimination: number | null;
+  options: ExamQuestionOptionStat[];
+}
+
+export interface ExamRankingRow {
+  position: number;
+  attempt_id: string;
+  attempt_number: number;
+  invitee_full_name: string;
+  invitee_email: string;
+  score: number;
+  percentage: number;
+  passed: boolean;
+  correct: number;
+  incorrect: number;
+  unanswered: number;
+  pending: number;
+  duration_seconds: number | null;
+  fraud_score: number;
+  status: string;
+}
+
+export interface ExamIntegrityStat {
+  low: number;
+  medium: number;
+  high: number;
+  events_total: number;
+  medium_threshold: number;
+  high_threshold: number;
 }

@@ -95,6 +95,8 @@ class CreateExamRequest(BaseModel):
     bank_configs: list[ExamBankConfigSchema] = []
     mode: ExamMode
     total_score: float = Field(gt=0)
+    # Nota mínima para aprobar (en puntos). Si no se envía: 60 % del puntaje total.
+    passing_score: Optional[float] = Field(default=None, gt=0)
     question_count: int = Field(default=0, ge=0)
     starts_at: datetime
     closes_at: datetime
@@ -211,6 +213,8 @@ class ExamResponse(BaseModel):
     mode: ExamMode
     status: str
     total_score: float
+    passing_score: float
+    passing_percentage: float
     question_count: int
     closes_at: datetime
     random_selection: bool

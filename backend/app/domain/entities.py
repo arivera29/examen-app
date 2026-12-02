@@ -107,6 +107,8 @@ class Exam:
     proctoring_sensitivity: float = 0.4
     attempt_cooldown_enabled: bool = False
     attempt_cooldown_seconds: int = 0
+    # Nota mínima para aprobar, en puntos (escala de total_score). None = 60 % del total.
+    passing_score: Optional[float] = None
     id: UUID = field(default_factory=uuid4)
     status: ExamStatus = ExamStatus.DRAFT
     selected_question_ids: list[UUID] = field(default_factory=list)
